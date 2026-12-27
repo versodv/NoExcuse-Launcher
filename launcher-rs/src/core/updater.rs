@@ -1610,8 +1610,10 @@ pub async fn ensure_official_sdk_cores(
         let mut got_sr = false;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| format!("ZIP entry error: {e}"))?;
-            let name = entry
+            let entry_name = entry
                 .name()
+                .map_err(|e| format!("ZIP entry name error: {e}"))?;
+            let name = entry_name
                 .rsplit(['/', '\\'])
                 .next()
                 .unwrap_or("")
