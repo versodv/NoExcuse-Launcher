@@ -4,13 +4,16 @@
 //! stays the reference when a new mod release changes them.
 
 use super::fg_tools::FgTools;
+use super::native_tools::{find_compiler, NativeTools};
 use super::wine::{scratch_dir, win_arg, Wine};
-use crate::core::updater::{ensure_dxc_exe, run_cmd_streaming, JobUpdate};
+use crate::core::updater::{ensure_dxc_exe, run_cmd_streaming, sha256_file_hex, JobUpdate, SR_REPO};
+use crate::gpu::GpuInfo;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
@@ -73,7 +76,7 @@ pub(super) fn log(tx: &Tx, line: impl Into<String>) {
 
 /// Runs one of the packages' tools. The limit is far above what a slow CPU needs and only keeps
 /// a tool that hangs inside Wine from blocking the launcher forever.
-async fn run_tool(name: &str, cmd: tokio::process::Command, tx: &Tx) -> Result<(), String> {
+async fn run_tool(name: &str, cmd: Command, tx: &Tx) -> Result<(), String> {
     const LIMIT: Duration = Duration::from_secs(20 * 60);
     match tokio::time::timeout(LIMIT, run_cmd_streaming(cmd, tx)).await {
         Ok(Ok(0)) => Ok(()),
@@ -181,11 +184,56 @@ pub async fn ensure_fg_packs(
     Ok(())
 }
 
+/// The only build of the FSR 4.1.2 library that `stand_ins/fsr412_shaders.h` describes. It is the
+/// one in AMD's SDK 2.4.0, which the launcher downloads.
+const FSR412_SHA256: &str = "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace";
+
+/// Which of AMD's two FSR 4.1.2 INT8 shader sets the SR mod uses on a GPU. As in the mod's
+/// `apu_compat.h`, all APUs but Strix Halo use the RDNA 2 set.
+fn sr_shader_set(gpu: &GpuInfo) -> Option<&'static str> {
+    match (gpu.vendor_id, gpu.device_id) {
+        (0x1002, 0x7440..=0x749F | 0x1586) => Some("rdna3"),
+        (0x1002, 0x73A0..=0x73FF) => Some("rdna2"),
+        (0x1002, 0x163F | 0x1435 | 0x164D | 0x1681 | 0x164E | 0x1506 | 0x15BF | 0x15C8 | 0x150E | 0x1114) => {
+            Some("rdna2")
+        }
+        _ => None,
+    }
+}
+
+/// Whether the SR shader cache can be built without Proton on this PC.
+pub fn can_build_sr_natively(gpu: &GpuInfo) -> bool {
+    sr_shader_set(gpu).is_some() && find_compiler().is_some()
+}
+
+/// The SR tool compiled for this PC, except for its arguments, and the path of its DXC.
+async fn native_sr_tool(
+    client: &reqwest::Client,
+    pkg_dir: &Path,
+    core: &Path,
+    gpu: &GpuInfo,
+    work: &Path,
+    tx: &Tx,
+) -> Result<(Command, PathBuf), String> {
+    let set = sr_shader_set(gpu).ok_or_else(|| format!("The native build does not know the GPU {}", gpu.name))?;
+    if sha256_file_hex(core)? != FSR412_SHA256 {
+        return Err("The native build does not know this build of the FSR 4.1.2 library".into());
+    }
+    let tools = NativeTools::build(client, SR_REPO, pkg_dir, &["src/fsr412_transpiler.cpp"], work, tx).await?;
+    let mut cmd = Command::new(tools.bin.join("fsr412_transpiler"));
+    cmd.env("NOEXCUSE_GPU_DEVICE_ID", format!("{:04X}", gpu.device_id))
+        .env("NOEXCUSE_FSR4_SHADERS", set)
+        .env("TMPDIR", work)
+        .kill_on_drop(true);
+    Ok((cmd, tools.dxc))
+}
+
 /// Makes sure the SR shader cache for this package is in `cache`.
 pub async fn ensure_sr_pack(
     client: &reqwest::Client,
     pkg_dir: &Path,
     core: &Path,
+    gpu: &GpuInfo,
     cache: &Path,
     tx: &Tx,
 ) -> Result<(), String> {
@@ -193,21 +241,29 @@ pub async fn ensure_sr_pack(
     if is_current(cache, &version, &[SR_PACK]) {
         return Ok(());
     }
-    let dxc = ensure_dxc_exe(client, tx).await?; // before Wine, whose server does not wait long
-    let wine = Wine::start_d3d12().await?;
-    log(tx, format!("[INFO] Building the SR shader cache once, using {}...", wine.description()));
-
+    log(tx, "[INFO] Building the SR shader cache once...");
     let work = Scratch(scratch_dir("sr-shaders")?);
-    let mut cmd = wine.command(&pkg_dir.join("fsr412_transpiler.exe"));
-    cmd.arg(win_arg(core))
-        .arg(win_arg(&work.0.join(SR_PACK)))
+    let mut wine = None; // has to outlive the tool
+    let (mut cmd, dxc) = match native_sr_tool(client, pkg_dir, core, gpu, &work.dir("tools")?, tx).await {
+        Ok(tool) => tool,
+        Err(e) => {
+            log(tx, format!("[INFO] {e}. Using the Windows tool through Proton instead."));
+            let dxc = ensure_dxc_exe(client, tx).await?; // before Wine, whose server does not wait long
+            let wine = wine.insert(Wine::start_d3d12().await?);
+            log(tx, format!("[INFO] Running the tool with {}", wine.description()));
+            (wine.command(&pkg_dir.join("fsr412_transpiler.exe")), dxc)
+        }
+    };
+    let arg = |p: &Path| if wine.is_some() { win_arg(p) } else { p.into() };
+    cmd.arg(arg(core))
+        .arg(arg(&work.0.join(SR_PACK)))
         .arg("--turbo")
         .arg("--dxc")
-        .arg(win_arg(&dxc))
+        .arg(arg(&dxc))
         .arg("--shaders")
-        .arg(win_arg(&pkg_dir.join("shaders")))
+        .arg(arg(&pkg_dir.join("shaders")))
         .current_dir(&work.0);
-    run_tool("fsr412_transpiler.exe", cmd, tx).await?;
+    run_tool("fsr412_transpiler", cmd, tx).await?;
     publish(&work.0, cache, &[SR_PACK], &version)?;
     log(tx, "[OK] SR shader cache is ready and shared by all games");
     Ok(())
@@ -321,6 +377,19 @@ mod tests {
         assert_eq!(parse_pack_version(script).as_deref(), Some("v1.7.3"));
         assert_eq!(parse_pack_version("$ShaderPackVer = \"\""), None);
         assert_eq!(parse_pack_version("param()"), None);
+    }
+
+    #[test]
+    fn sr_shader_set_follows_the_mod() {
+        let set = |vendor_id, device_id| {
+            sr_shader_set(&GpuInfo { vendor_id, device_id, ..GpuInfo::default() })
+        };
+        assert_eq!(set(0x1002, 0x747E), Some("rdna3")); // RX 7800 XT
+        assert_eq!(set(0x1002, 0x73BF), Some("rdna2")); // RX 6800
+        assert_eq!(set(0x1002, 0x163F), Some("rdna2")); // Steam Deck
+        assert_eq!(set(0x1002, 0x15BF), Some("rdna2")); // Radeon 780M
+        assert_eq!(set(0x1002, 0x731F), None); // RX 5700
+        assert_eq!(set(0x10DE, 0x747E), None);
     }
 
     #[test]

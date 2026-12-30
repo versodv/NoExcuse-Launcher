@@ -83,10 +83,10 @@ scripts/install_linux.sh              # build and install for your user, no root
 scripts/install_linux.sh --uninstall
 ```
 
-- **To build:** Rust (`cargo`) and a C compiler.
+- **To build:** Rust (`cargo`) and a C and C++ compiler, such as `gcc` and `g++`.
 - **Games it finds:** Steam (native, Flatpak, Snap), Heroic, Lutris, and Epic, GOG, EA, Ubisoft and Battle.net games inside Wine prefixes, plus any folder you add.
-- **Wine or Proton:** The shader packs are built once with the mods' own Windows tools, so either Wine or Proton must be installed (RDNA 4 needs no packs). The launcher uses what is already there, in a temporary prefix. It never installs Wine or Proton and does not touch your prefixes for this.
-- **NoExcuse-SR needs GE-Proton or Proton-CachyOS**, both for the shader build and for the game. With other versions, AMD's FSR 4.1.2 library cannot identify the GPU and falls back to FSR 3.1.
+- **Shader packs:** The launcher downloads the source of the mods' shader tools from their own repositories, compiles it on your PC and builds the packs once, without Wine. This needs `g++` or `clang++` (RDNA 4 needs no packs). Without a C++ compiler, it runs the mods' Windows tools in a temporary prefix of a Wine or Proton that is already installed. It never installs Wine or Proton.
+- **NoExcuse-SR needs GE-Proton or Proton-CachyOS** for the game. With other versions, AMD's FSR 4.1.2 library cannot identify the GPU and falls back to FSR 3.1.
 - **Launch options:** After an install, the game's panel shows the options the game needs, with a **Copy** button. In Steam they go into **Properties → Launch Options**.
 - **Files:** Settings are in `~/.local/share/NoExcuseLauncher/`, the shared shader caches in `~/.local/share/RDNA3-MLFG/` and `~/.local/share/FSR412_RDNA3_Opt/`.
 

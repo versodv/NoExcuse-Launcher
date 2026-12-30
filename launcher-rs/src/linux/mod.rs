@@ -6,5 +6,6 @@ pub mod fg_tools;
 pub mod games;
 pub mod install;
 pub mod launch;
+pub mod native_tools;
 pub mod shaders;
 pub mod wine;

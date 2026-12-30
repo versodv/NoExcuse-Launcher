@@ -60,6 +60,7 @@ Check these 4 things in order:
 - **The mod does nothing in-game:** Check that the launch options from the game's panel are set. They depend on the GPU and on how the mod was installed:
   - `DXIL_SPIRV_CONFIG=wmma_rdna3_workaround` lets FG run AMD's FP8 shaders on RDNA 3.
   - `WINEDLLOVERRIDES="dxgi=n,b"` makes Wine load a mod or OptiScaler that is installed under a system DLL's name.
+- **The install log says it uses Wine or Proton for the shader build:** The line above it gives the reason. Most often `g++` is missing. Install it from your distribution to build the packs natively.
 - **NoExcuse-SR shows FSR 3.1, or its shader build finds no FSR 4.1.2 passes:** Use **GE-Proton** or **Proton-CachyOS**. AMD's library asks the driver for the GPU family, and other Wine and Proton versions do not answer that.
 - **NoExcuse-SR asks you to start the game first:** Games with a single `amd_fidelityfx_dx12.dll` keep the shader cache in their Proton prefix, which exists only after the first start.
 - **"No write permission":** The launcher never asks for root on Linux. Change the owner of the game folder, or remount the drive as writable.

@@ -165,7 +165,16 @@ async fn prepare_assets(
     tx: &Tx,
 ) -> Result<Assets, String> {
     if kind == Mod::Sr && !gpu.is_rdna4 {
-        find_amd_proton()?; // before a 242 MB download that would be for nothing
+        if let Err(e) = find_amd_proton() {
+            if !shaders::can_build_sr_natively(gpu) {
+                return Err(e); // before a 242 MB download that would be for nothing
+            }
+            log(
+                tx,
+                "[WARN] NoExcuse-SR only works in games that run with GE-Proton or Proton-CachyOS, \
+                 and neither was found. With other versions the game stays on FSR 3.1.",
+            );
+        }
     }
     let client = build_http_client();
     let data = dirs::data_local_dir().ok_or("Could not resolve the user data directory")?;
@@ -211,7 +220,7 @@ async fn prepare_assets(
             Err(e) => return Err(e),
         },
         Mod::Sr => {
-            shaders::ensure_sr_pack(&client, pkg_dir, &core, &cache, tx).await?;
+            shaders::ensure_sr_pack(&client, pkg_dir, &core, gpu, &cache, tx).await?;
             assets.push((cache.join(SR_PACK), SR_PACK));
         }
     }
