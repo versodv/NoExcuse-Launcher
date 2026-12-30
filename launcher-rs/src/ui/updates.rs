@@ -442,7 +442,12 @@ fn release_card<'a>(
                     )
                     .padding([6, 12])
                     .style(move |_, st| rt.primary_button(st))
-                    .on_press(Message::RunSelfUpdate),
+                    // The installer is a Windows program.
+                    .on_press(if cfg!(windows) {
+                        Message::RunSelfUpdate
+                    } else {
+                        Message::OpenGitHubReleases
+                    }),
                     8.0,
                     false,
                 ));

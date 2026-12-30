@@ -3,7 +3,7 @@ use crate::core::ini_editor::{
 };
 use crate::core::scanner::{
     compare_semver, is_excluded_path, is_noexcuse_fg_pe, is_noexcuse_sr_pe, is_optiscaler_pe,
-    read_pe_version,
+    join_ci, read_pe_version,
 };
 use iced::futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,12 @@ pub const OPTISCALER_REPO: &str = "optiscaler/OptiScaler";
 pub const OPTISCALER_NIGHTLY_REPO: &str = "optiscaler/OptiScaler-nightly";
 pub const OPTISCALER_PROXY_CANDIDATES: &[&str] =
     &["dxgi.dll", "winmm.dll", "version.dll", "dbghelp.dll"];
-pub const OPTISCALER_MANIFEST_REL: &str = "OptiScaler\\.noexcuse_optiscaler_manifest.json";
+
+fn optiscaler_manifest_path(target_dir: &Path) -> PathBuf {
+    target_dir
+        .join("OptiScaler")
+        .join(".noexcuse_optiscaler_manifest.json")
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1168,12 +1173,29 @@ fn dir_needs_admin(dir: &Path) -> bool {
     }
 }
 
+/// Checked before any change to a game folder.
+fn check_target_dir(target_dir: &Path) -> Result<(), String> {
+    if is_excluded_path(target_dir) {
+        return Err("Access to this path is restricted.".into());
+    }
+    // Windows asks for elevation later on. Game folders on Linux belong to the user, so a
+    // read-only one is a mistake to report rather than to override as root.
+    #[cfg(not(windows))]
+    if target_dir.is_dir() && dir_needs_admin(target_dir) {
+        return Err(format!("No write permission for {}", target_dir.display()));
+    }
+    Ok(())
+}
+
 pub const AMD_SDK_V240_ZIP_URL: &str =
     "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/archive/refs/tags/v2.4.0.zip";
-#[cfg(not(test))]
+#[cfg_attr(all(windows, test), allow(dead_code))]
 pub const DXC_ZIP_URL: &str =
     "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip";
 
+/// Installs or removes the mod in `pkg_dir`. The packages' scripts need PowerShell, so this
+/// uses the native implementation instead.
+#[cfg(not(windows))]
 pub async fn run_install_script(
     pkg_dir: &Path,
     target_dir: &Path,
@@ -1181,9 +1203,19 @@ pub async fn run_install_script(
     legacy_monolithic: bool,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<(), String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
+    check_target_dir(target_dir)?;
+    crate::linux::install::run(pkg_dir, target_dir, uninstall, legacy_monolithic, tx).await
+}
+
+#[cfg(windows)]
+pub async fn run_install_script(
+    pkg_dir: &Path,
+    target_dir: &Path,
+    uninstall: bool,
+    legacy_monolithic: bool,
+    tx: &mpsc::UnboundedSender<JobUpdate>,
+) -> Result<(), String> {
+    check_target_dir(target_dir)?;
 
     let script = pkg_dir.join("install_game.ps1");
     let script_txt = fs::read_to_string(&script).unwrap_or_default();
@@ -1325,9 +1357,11 @@ pub async fn uninstall_standalone_direct(
     uninstall_sr: bool,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<(), String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
+    check_target_dir(target_dir)?;
+
+    // First, because the SR core is stored under a name that looks like a stock backup.
+    #[cfg(not(windows))]
+    crate::linux::install::remove_deployed(target_dir, uninstall_fg, uninstall_sr, tx)?;
 
     enum Action {
         Restore { bak: PathBuf, dst: PathBuf, label: String },
@@ -1341,10 +1375,10 @@ pub async fn uninstall_standalone_direct(
     };
 
     let mut inspect_slot = |dll_name: &str, match_fg: bool, match_sr: bool| {
-        let cur = target_dir.join(dll_name);
-        let old = target_dir.join(format!("{dll_name}.old"));
-        let bak = target_dir.join(format!("{dll_name}.bak"));
-        let orig = target_dir.join(dll_name.replace(".dll", "_orig.dll"));
+        let cur = join_ci(target_dir, dll_name);
+        let old = join_ci(target_dir, &format!("{dll_name}.old"));
+        let bak = join_ci(target_dir, &format!("{dll_name}.bak"));
+        let orig = join_ci(target_dir, &dll_name.replace(".dll", "_orig.dll"));
 
         if cur.is_file() {
             let (is_fg, is_sr) = is_wrapper(&cur);
@@ -1471,7 +1505,7 @@ fn find_package_dll(pkg_dir: &Path, dll_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn is_official_fsr402_core(path: &Path) -> bool {
+pub(crate) fn is_official_fsr402_core(path: &Path) -> bool {
     let Ok(md) = fs::metadata(path) else {
         return false;
     };
@@ -1482,7 +1516,7 @@ fn is_official_fsr402_core(path: &Path) -> bool {
     !is_noexcuse_fg_pe(&vi) && vi.file_version.starts_with("4.0.2.")
 }
 
-fn is_official_fsr412_core(path: &Path) -> bool {
+pub(crate) fn is_official_fsr412_core(path: &Path) -> bool {
     let Ok(md) = fs::metadata(path) else {
         return false;
     };
@@ -1493,8 +1527,8 @@ fn is_official_fsr412_core(path: &Path) -> bool {
     !is_noexcuse_sr_pe(&vi) && vi.file_version.starts_with("4.1.2.")
 }
 
-#[cfg(not(test))]
-async fn run_cmd_streaming(
+#[cfg_attr(all(windows, test), allow(dead_code))]
+pub(crate) async fn run_cmd_streaming(
     mut cmd: tokio::process::Command,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<i32, String> {
@@ -1693,8 +1727,8 @@ pub async fn ensure_official_sdk_cores(
     Ok(())
 }
 
-#[cfg(not(test))]
-async fn ensure_dxc_exe(
+#[cfg_attr(all(windows, test), allow(dead_code))]
+pub(crate) async fn ensure_dxc_exe(
     client: &reqwest::Client,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<PathBuf, String> {
@@ -1702,8 +1736,8 @@ async fn ensure_dxc_exe(
         return Err("Could not resolve %LOCALAPPDATA%.".into());
     };
     let cands = [
-        local_app.join("FSR412_RDNA3_Opt\\dxc\\bin\\x64\\dxc.exe"),
-        local_app.join("RDNA3-MLFG\\dxc\\bin\\x64\\dxc.exe"),
+        local_app.join("FSR412_RDNA3_Opt").join("dxc").join("bin").join("x64").join("dxc.exe"),
+        local_app.join("RDNA3-MLFG").join("dxc").join("bin").join("x64").join("dxc.exe"),
     ];
     for c in &cands {
         if c.is_file() {
@@ -1723,7 +1757,7 @@ async fn ensure_dxc_exe(
         let mut versions: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
         versions.sort();
         for v in versions.into_iter().rev() {
-            let cand = v.join("x64\\dxc.exe");
+            let cand = v.join("x64").join("dxc.exe");
             if cand.is_file() {
                 return Ok(cand);
             }
@@ -1733,8 +1767,8 @@ async fn ensure_dxc_exe(
     let _ = tx.send(JobUpdate::Log(
         "[INFO] Downloading Microsoft DXC (dxc_2025_02_20.zip) for one-time local shader compilation...".into(),
     ));
-    let dxc_dir = local_app.join("FSR412_RDNA3_Opt\\dxc");
-    let tmp_zip = local_app.join("FSR412_RDNA3_Opt\\dxc.zip");
+    let dxc_dir = local_app.join("FSR412_RDNA3_Opt").join("dxc");
+    let tmp_zip = local_app.join("FSR412_RDNA3_Opt").join("dxc.zip");
     if let Some(p) = tmp_zip.parent() {
         let _ = fs::create_dir_all(p);
     }
@@ -1760,7 +1794,7 @@ async fn ensure_dxc_exe(
     let _ = fs::remove_file(&tmp_zip);
     res?;
 
-    let exe = dxc_dir.join("bin\\x64\\dxc.exe");
+    let exe = dxc_dir.join("bin").join("x64").join("dxc.exe");
     if exe.is_file() {
         Ok(exe)
     } else {
@@ -1782,9 +1816,7 @@ pub async fn install_optiscaler_plugin(
     fg_input_hint: &str,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<(), String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
+    check_target_dir(target_dir)?;
     let (dll_name, plugin_folder, subdirs): (&str, &str, &[&str]) = if is_fg {
         (
             "amd_fidelityfx_framegeneration_dx12.dll",
@@ -1887,9 +1919,16 @@ pub async fn install_optiscaler_plugin(
     }
 
     // Ensure global official core DLL + local RDNA 2/3 shader packs are ready for BOTH FG and SR!
-    #[cfg(test)]
+    #[cfg(any(test, not(windows)))]
     let _ = (client, is_rdna4);
-    #[cfg(not(test))]
+    #[cfg(all(not(test), not(windows)))]
+    {
+        use crate::linux::install::{deploy_plugin_assets, Mod};
+        let kind = if is_fg { Mod::Fg } else { Mod::Sr };
+        let dirs: Vec<&Path> = dst_paths.iter().filter_map(|p| p.parent()).collect();
+        deploy_plugin_assets(kind, pkg_dir, &dirs, tx).await?;
+    }
+    #[cfg(all(not(test), windows))]
     {
         let Some(local_app) = dirs::data_local_dir() else {
             return Ok(());
@@ -2007,9 +2046,7 @@ pub async fn uninstall_optiscaler_plugin(
     is_fg: bool,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<(), String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
+    check_target_dir(target_dir)?;
     let plugin_folder = if is_fg { "NoExcuse-FG" } else { "NoExcuse-SR" };
     let plugin_root = target_dir.join("OptiScaler").join("custom").join(plugin_folder);
     if !plugin_root.exists() {
@@ -2501,7 +2538,7 @@ pub async fn download_optiscaler_v10_package(
 /// Never overwrites a third-party DLL (e.g. ReShade, SpecialK, game DLL, or Standalone NoExcuse).
 pub fn select_optiscaler_proxy_name(target_dir: &Path) -> Result<&'static str, String> {
     for &cand in OPTISCALER_PROXY_CANDIDATES {
-        let p = target_dir.join(cand);
+        let p = join_ci(target_dir, cand);
         if !p.exists() {
             return Ok(cand);
         }
@@ -2568,9 +2605,7 @@ pub async fn install_optiscaler_v10_bootstrap(
     version_tag: &str,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<String, String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
+    check_target_dir(target_dir)?;
     let src_dll = pkg_dir.join("OptiScaler.dll");
     if !src_dll.is_file() {
         return Err(format!(
@@ -2580,7 +2615,7 @@ pub async fn install_optiscaler_v10_bootstrap(
     }
 
     let proxy_name = select_optiscaler_proxy_name(target_dir)?;
-    let dst_proxy = target_dir.join(proxy_name);
+    let dst_proxy = join_ci(target_dir, proxy_name);
     let src_ini = pkg_dir.join("OptiScaler.ini");
     let dst_ini = target_dir.join("OptiScaler.ini");
     let create_ini = src_ini.is_file() && !dst_ini.exists();
@@ -2620,7 +2655,7 @@ pub async fn install_optiscaler_v10_bootstrap(
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("Failed to serialize OptiScaler manifest: {e}"))?;
-    let manifest_path = target_dir.join(OPTISCALER_MANIFEST_REL);
+    let manifest_path = optiscaler_manifest_path(target_dir);
 
     let _ = tx.send(JobUpdate::Log(format!(
         "[INFO] Installing OptiScaler v10 ({version_tag}) -> {} as {proxy_name}...",
@@ -2768,10 +2803,8 @@ pub async fn uninstall_optiscaler_v10_bootstrap(
     target_dir: &Path,
     tx: &mpsc::UnboundedSender<JobUpdate>,
 ) -> Result<(), String> {
-    if is_excluded_path(target_dir) {
-        return Err("Access to this path is restricted.".into());
-    }
-    let manifest_path = target_dir.join(OPTISCALER_MANIFEST_REL);
+    check_target_dir(target_dir)?;
+    let manifest_path = optiscaler_manifest_path(target_dir);
     let raw = fs::read_to_string(&manifest_path).map_err(|_| {
         "OptiScaler in this folder was not installed by NoExcuse Launcher (manifest missing)."
             .to_string()
@@ -2783,7 +2816,7 @@ pub async fn uninstall_optiscaler_v10_bootstrap(
     let mut dirs_to_remove: Vec<PathBuf> = Vec::new();
 
     if !manifest.proxy_dll.is_empty() {
-        let proxy_path = target_dir.join(&manifest.proxy_dll);
+        let proxy_path = join_ci(target_dir, &manifest.proxy_dll);
         if proxy_path.is_file() {
             if is_safe_to_remove_optiscaler_proxy(&proxy_path) {
                 files_to_remove.push(proxy_path);
@@ -2954,9 +2987,9 @@ mod tests {
             .await
             .unwrap();
 
-        let ffx_fg = game_dir.join("OptiScaler\\custom\\NoExcuse-FG\\ffx_fg\\amd_fidelityfx_framegeneration_dx12.dll");
-        let dlssg = game_dir.join("OptiScaler\\custom\\NoExcuse-FG\\dlssg\\amd_fidelityfx_framegeneration_dx12.dll");
-        let ffx_sr = game_dir.join("OptiScaler\\custom\\NoExcuse-SR\\ffx\\amd_fidelityfx_upscaler_dx12.dll");
+        let ffx_fg = game_dir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("ffx_fg").join("amd_fidelityfx_framegeneration_dx12.dll");
+        let dlssg = game_dir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("dlssg").join("amd_fidelityfx_framegeneration_dx12.dll");
+        let ffx_sr = game_dir.join("OptiScaler").join("custom").join("NoExcuse-SR").join("ffx").join("amd_fidelityfx_upscaler_dx12.dll");
         assert_eq!(fs::read(&ffx_fg).unwrap(), b"FG_BYTES");
         assert_eq!(fs::read(&dlssg).unwrap(), b"FG_BYTES");
         assert_eq!(fs::read(&ffx_sr).unwrap(), b"SR_BYTES");
@@ -2991,8 +3024,8 @@ mod tests {
 
         uninstall_optiscaler_plugin(&game_dir, true, &tx).await.unwrap();
         uninstall_optiscaler_plugin(&game_dir, false, &tx).await.unwrap();
-        assert!(!game_dir.join("OptiScaler\\custom\\NoExcuse-FG").exists());
-        assert!(!game_dir.join("OptiScaler\\custom\\NoExcuse-SR").exists());
+        assert!(!game_dir.join("OptiScaler").join("custom").join("NoExcuse-FG").exists());
+        assert!(!game_dir.join("OptiScaler").join("custom").join("NoExcuse-SR").exists());
         assert_eq!(
             read_ini_value(&game_dir.join("OptiScaler.ini"), "FrameGen", "FGInput", ""),
             "auto"
@@ -3076,8 +3109,8 @@ mod tests {
         fs::write(pkg.join("OptiScaler.dll"), b"OPTISCALER_MOCK_DLL_BYTES").unwrap();
         fs::write(pkg.join("OptiScaler.ini"), b"[Upscalers]\r\nDx12Upscaler=auto\r\n").unwrap();
         fs::write(pkg.join("setup_windows.bat"), b"@echo off\r\n").unwrap();
-        fs::write(pkg.join("OptiScaler\\D3D12_Optiscaler\\D3D12Core.dll"), b"D3D12").unwrap();
-        fs::write(pkg.join("Licenses\\LICENSE.txt"), b"MIT").unwrap();
+        fs::write(pkg.join("OptiScaler").join("D3D12_Optiscaler").join("D3D12Core.dll"), b"D3D12").unwrap();
+        fs::write(pkg.join("Licenses").join("LICENSE.txt"), b"MIT").unwrap();
 
         // Pre-existing third-party dxgi.dll (e.g. ReShade) must be untouched!
         fs::write(game.join("dxgi.dll"), b"THIRD_PARTY_RESHADE").unwrap();
@@ -3090,9 +3123,9 @@ mod tests {
         assert_eq!(fs::read(game.join("dxgi.dll")).unwrap(), b"THIRD_PARTY_RESHADE");
         assert_eq!(fs::read(game.join("winmm.dll")).unwrap(), b"OPTISCALER_MOCK_DLL_BYTES");
         assert!(game.join("OptiScaler.ini").is_file());
-        assert!(game.join("OptiScaler\\custom").is_dir());
-        assert!(game.join("OptiScaler\\D3D12_Optiscaler\\D3D12Core.dll").is_file());
-        assert!(game.join(OPTISCALER_MANIFEST_REL).is_file());
+        assert!(game.join("OptiScaler").join("custom").is_dir());
+        assert!(game.join("OptiScaler").join("D3D12_Optiscaler").join("D3D12Core.dll").is_file());
+        assert!(optiscaler_manifest_path(&game).is_file());
         assert!(!game.join("setup_windows.bat").exists());
 
         // Clean uninstall removes winmm.dll, OptiScaler/, OptiScaler.ini, Licenses/ — leaves dxgi.dll intact!

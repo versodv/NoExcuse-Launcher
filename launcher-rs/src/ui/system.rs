@@ -71,15 +71,15 @@ pub fn view_system<'a>(
         )
     };
 
+    let mut tray_row = row![tray_btn(s.tray_close, TrayBehavior::CloseToTray)].spacing(10);
+    if crate::app::OWN_FRAME {
+        // Otherwise the minimize button belongs to the window manager.
+        tray_row = tray_row.push(tray_btn(s.tray_minimize, TrayBehavior::MinimizeToTray));
+    }
     let tray_card = container(
         column![
             text(s.tray_title).size(16).color(rt.text_primary),
-            row![
-                tray_btn(s.tray_close, TrayBehavior::CloseToTray),
-                tray_btn(s.tray_minimize, TrayBehavior::MinimizeToTray),
-                tray_btn(s.tray_disabled, TrayBehavior::Disabled),
-            ]
-            .spacing(10),
+            tray_row.push(tray_btn(s.tray_disabled, TrayBehavior::Disabled)),
         ]
         .spacing(12),
     )
@@ -130,7 +130,7 @@ pub fn view_system<'a>(
                 .align_x(h_align)
                 .width(Length::Fill),
             toggle_row(
-                s.sys_start_with_windows,
+                if cfg!(windows) { s.sys_start_with_windows } else { s.sys_start_at_login },
                 s.sys_start_with_windows_desc,
                 app.settings.start_with_windows,
                 Message::StartWithWindowsToggled,

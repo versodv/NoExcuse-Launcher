@@ -6,13 +6,15 @@ mod core;
 mod gpu;
 mod i18n;
 mod icons;
+#[cfg(not(windows))]
+mod linux;
 mod theme;
 mod tray;
 mod ui;
 mod widgets;
 
 use app::LauncherApp;
-use config::{AppPaths, AppSettings};
+use config::AppSettings;
 use iced::{window, Size};
 
 #[cfg(windows)]
@@ -33,9 +35,7 @@ fn ensure_single_instance() -> bool {
 }
 
 #[cfg(not(windows))]
-fn ensure_single_instance() -> bool {
-    true
-}
+use linux::desktop::claim_single_instance as ensure_single_instance;
 
 #[cfg(windows)]
 fn focus_existing_instance() {
@@ -80,8 +80,28 @@ fn focus_existing_instance() {
     }
 }
 
+/// `ensure_single_instance` has already asked the running instance to show its window.
 #[cfg(not(windows))]
 fn focus_existing_instance() {}
+
+fn window_settings(saved: &AppSettings) -> window::Settings {
+    let (init_w, init_h) = saved.window_bounds.initial_size();
+    window::Settings {
+        size: Size::new(init_w, init_h),
+        min_size: Some(Size::new(920.0, 620.0)),
+        icon: tray::decode_app_icon_rgba()
+            .and_then(|(rgba, w, h)| window::icon::from_rgba(rgba, w, h).ok()),
+        // The launcher draws its own frame on Windows only; see `app::OWN_FRAME`.
+        decorations: !app::OWN_FRAME,
+        exit_on_close_request: false,
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: linux::desktop::APP_ID.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
 
 pub fn main() -> iced::Result {
     // Prefer hardware GPU over LowPower/WARP software fallback. On desktop Windows
@@ -97,24 +117,38 @@ pub fn main() -> iced::Result {
         return Ok(());
     }
 
-    let paths = AppPaths::resolve();
-    let saved = AppSettings::load(&paths.settings_path);
-    let (init_w, init_h) = saved.window_bounds.initial_size();
-    let initial_size = Size::new(init_w, init_h);
+    run()
+}
 
-    let win_icon = tray::decode_app_icon_rgba()
-        .and_then(|(rgba, w, h)| window::icon::from_rgba(rgba, w, h).ok());
-
+#[cfg(windows)]
+fn run() -> iced::Result {
+    let saved = AppSettings::load(&config::AppPaths::resolve().settings_path);
     iced::application(LauncherApp::title, LauncherApp::update, LauncherApp::view)
         .subscription(LauncherApp::subscription)
         .theme(LauncherApp::theme)
-        .window(window::Settings {
-            size: initial_size,
-            min_size: Some(Size::new(920.0, 620.0)),
-            icon: win_icon,
-            decorations: false,
-            exit_on_close_request: false,
-            ..Default::default()
-        })
+        .window(window_settings(&saved))
         .run_with(LauncherApp::boot)
+}
+
+#[cfg(not(windows))]
+fn view(app: &LauncherApp, _: window::Id) -> iced::Element<'_, app::Message> {
+    app.view()
+}
+
+/// Wayland has no way to hide a window, so going to the tray closes it. A daemon keeps running
+/// without windows and can open a new one later.
+#[cfg(not(windows))]
+fn run() -> iced::Result {
+    iced::daemon(
+        |app: &LauncherApp, _| app.title(),
+        LauncherApp::update,
+        view,
+    )
+    .subscription(LauncherApp::subscription)
+    .theme(|app: &LauncherApp, _| app.theme())
+    .run_with(|| {
+        let (mut app, boot) = LauncherApp::boot();
+        let open = app.show_window();
+        (app, iced::Task::batch([open, boot]))
+    })
 }

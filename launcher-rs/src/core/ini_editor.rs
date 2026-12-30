@@ -619,7 +619,7 @@ pub fn run_elevated_powershell(ps_command: &str) -> Result<u32, String> {
 
 #[cfg(not(windows))]
 pub fn run_elevated_powershell(_ps_command: &str) -> Result<u32, String> {
-    Err("Elevated PowerShell is Windows-only".into())
+    Err("No write permission for this folder".into())
 }
 
 #[cfg(test)]
@@ -784,9 +784,9 @@ mod tests {
     #[test]
     fn optiscaler_mode_ini_load_and_save_targets_plugin_subdirs() {
         let dir = make_temp_dir("opti_ini");
-        let ffx_fg = dir.join("OptiScaler\\custom\\NoExcuse-FG\\ffx_fg");
-        let dlssg = dir.join("OptiScaler\\custom\\NoExcuse-FG\\dlssg");
-        let ffx_sr = dir.join("OptiScaler\\custom\\NoExcuse-SR\\ffx");
+        let ffx_fg = dir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("ffx_fg");
+        let dlssg = dir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("dlssg");
+        let ffx_sr = dir.join("OptiScaler").join("custom").join("NoExcuse-SR").join("ffx");
         fs::create_dir_all(&ffx_fg).unwrap();
         fs::create_dir_all(&dlssg).unwrap();
         fs::create_dir_all(&ffx_sr).unwrap();
