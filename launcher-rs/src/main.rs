@@ -147,6 +147,7 @@ fn run() -> iced::Result {
     .subscription(LauncherApp::subscription)
     .theme(|app: &LauncherApp, _| app.theme())
     .run_with(|| {
+        linux::desktop::register_appimage();
         let (mut app, boot) = LauncherApp::boot();
         let open = app.show_window();
         (app, iced::Task::batch([open, boot]))

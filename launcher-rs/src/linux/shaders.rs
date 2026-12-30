@@ -4,7 +4,7 @@
 //! stays the reference when a new mod release changes them.
 
 use super::fg_tools::FgTools;
-use super::native_tools::{find_compiler, NativeTools};
+use super::native_tools::{self, NativeTools};
 use super::wine::{scratch_dir, win_arg, Wine};
 use crate::core::updater::{ensure_dxc_exe, run_cmd_streaming, sha256_file_hex, JobUpdate, SR_REPO};
 use crate::gpu::GpuInfo;
@@ -26,10 +26,10 @@ pub const FG_PACKS: [&str; 4] = [
     "rdna2_int8_static_shaders.bin",
 ];
 pub const SR_PACK: &str = "fsr412_rdna3_opt.bin";
-const STAMP: &str = "shader_pack_ver.txt";
+pub(super) const STAMP: &str = "shader_pack_ver.txt";
 
 /// `$ShaderPackVer` from the package's installer: which pack version this release expects.
-fn pack_version(pkg_dir: &Path) -> Result<String, String> {
+pub(super) fn pack_version(pkg_dir: &Path) -> Result<String, String> {
     let script = pkg_dir.join("install_game.ps1");
     fs::read_to_string(&script)
         .ok()
@@ -202,11 +202,11 @@ fn sr_shader_set(gpu: &GpuInfo) -> Option<&'static str> {
 }
 
 /// Whether the SR shader cache can be built without Proton on this PC.
-pub fn can_build_sr_natively(gpu: &GpuInfo) -> bool {
-    sr_shader_set(gpu).is_some() && find_compiler().is_some()
+pub fn can_build_sr_natively(gpu: &GpuInfo, pkg_dir: &Path) -> bool {
+    sr_shader_set(gpu).is_some() && native_tools::available(SR_REPO, pkg_dir)
 }
 
-/// The SR tool compiled for this PC, except for its arguments, and the path of its DXC.
+/// The Linux build of the SR tool, except for its arguments, and the path of its DXC.
 async fn native_sr_tool(
     client: &reqwest::Client,
     pkg_dir: &Path,
@@ -219,7 +219,7 @@ async fn native_sr_tool(
     if sha256_file_hex(core)? != FSR412_SHA256 {
         return Err("The native build does not know this build of the FSR 4.1.2 library".into());
     }
-    let tools = NativeTools::build(client, SR_REPO, pkg_dir, &["src/fsr412_transpiler.cpp"], work, tx).await?;
+    let tools = NativeTools::prepare(client, SR_REPO, pkg_dir, &["src/fsr412_transpiler.cpp"], work, tx).await?;
     let mut cmd = Command::new(tools.bin.join("fsr412_transpiler"));
     cmd.env("NOEXCUSE_GPU_DEVICE_ID", format!("{:04X}", gpu.device_id))
         .env("NOEXCUSE_FSR4_SHADERS", set)

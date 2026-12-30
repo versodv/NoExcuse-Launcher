@@ -166,7 +166,7 @@ async fn prepare_assets(
 ) -> Result<Assets, String> {
     if kind == Mod::Sr && !gpu.is_rdna4 {
         if let Err(e) = find_amd_proton() {
-            if !shaders::can_build_sr_natively(gpu) {
+            if !shaders::can_build_sr_natively(gpu, pkg_dir) {
                 return Err(e); // before a 242 MB download that would be for nothing
             }
             log(

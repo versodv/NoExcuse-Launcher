@@ -28,6 +28,7 @@ cat > "$entry" <<EOF
 Type=Application
 Name=NoExcuse Launcher
 Comment=Install, update and configure NoExcuse-FG and NoExcuse-SR
+TryExec=$bin
 Exec="$bin"
 Icon=noexcuse-launcher
 Terminal=false

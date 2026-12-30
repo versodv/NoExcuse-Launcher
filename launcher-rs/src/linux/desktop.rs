@@ -4,6 +4,7 @@ use crate::tray::{decode_app_icon_rgba, TrayCommand};
 use ksni::blocking::TrayMethods;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,6 +14,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// Wayland app id, X11 class, and base name of the `.desktop` file and icon.
 pub const APP_ID: &str = "noexcuse-launcher";
+
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/noexcuse.png");
 
 /// Opens a link, file or folder with the program the desktop has set for it.
 pub fn open(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
@@ -33,6 +36,102 @@ pub fn spawn_detached(mut cmd: Command) -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+// ── AppImage ───────────────────────────────────────────────────────────────────
+
+/// The AppImage that this program runs from. Programs started by another AppImage inherit its
+/// variables, so they only count if this program is inside the mounted image.
+fn appimage() -> Option<PathBuf> {
+    let mounted = std::env::var_os("APPDIR")?;
+    let exe = std::env::current_exe().ok()?;
+    exe.starts_with(mounted).then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?
+}
+
+pub fn can_self_update() -> bool {
+    appimage().is_some()
+}
+
+/// Replaces the running AppImage with `new` and starts it once this process has ended.
+pub fn install_update(new: &Path) -> Result<(), String> {
+    let current = appimage().ok_or("Only the AppImage can update itself")?;
+    replace_appimage(new, &current)?;
+    // Before that, the new process would only ask this one to show its window.
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; exec "$1""#])
+        .arg(std::process::id().to_string())
+        .arg(&current);
+    spawn_detached(cmd)
+}
+
+fn replace_appimage(new: &Path, current: &Path) -> Result<(), String> {
+    let mut header = [0u8; 11];
+    let is_appimage = fs::File::open(new).and_then(|mut f| f.read_exact(&mut header)).is_ok()
+        && header.starts_with(b"\x7fELF")
+        && header.ends_with(b"AI\x02");
+    if !is_appimage {
+        return Err(format!("{} is not an AppImage", new.display()));
+    }
+    // A rename within one folder never leaves a half-written file behind.
+    let part = current.with_extension("part");
+    let result = fs::copy(new, &part)
+        .and_then(|_| fs::set_permissions(&part, fs::Permissions::from_mode(0o755)))
+        .and_then(|()| fs::rename(&part, current));
+    result.map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("Failed to replace {}: {e}", current.display())
+    })
+}
+
+/// Adds the AppImage to the application menu, as the setup does on Windows.
+pub fn register_appimage() {
+    let (Some(app), Some(data)) = (appimage(), dirs::data_dir()) else {
+        return;
+    };
+    let entry = data.join("applications").join(format!("{APP_ID}.desktop"));
+    let icon = data.join("icons/hicolor/256x256/apps").join(format!("{APP_ID}.png"));
+    if claim_entry(&entry, &app) {
+        write_with_dirs(&entry, desktop_entry(&app).as_bytes());
+        write_with_dirs(&icon, ICON_PNG);
+    }
+    if let Some(autostart) = autostart_file().filter(|_| autostart_enabled()) {
+        if claim_entry(&autostart, &app) {
+            write_with_dirs(&autostart, desktop_entry(&app).as_bytes());
+        }
+    }
+}
+
+/// Whether `entry` should be written for `app`: it is missing, or its program was moved or
+/// deleted. Entries of other installs and entries that are up to date stay as they are.
+fn claim_entry(entry: &Path, app: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(entry) else {
+        return true;
+    };
+    let program = text.lines().find_map(|l| l.strip_prefix("TryExec="));
+    program.is_some_and(|p| Path::new(p) != app && !Path::new(p).is_file())
+}
+
+fn write_with_dirs(file: &Path, content: &[u8]) -> bool {
+    file.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && fs::write(file, content).is_ok()
+}
+
+/// Desktops hide entries whose `TryExec` program does not exist, so deleting the launcher
+/// leaves no dead entry in the menu.
+fn desktop_entry(program: &Path) -> String {
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=NoExcuse Launcher\n\
+         Comment=Install, update and configure NoExcuse-FG and NoExcuse-SR\n\
+         TryExec={}\n\
+         Exec={}\n\
+         Icon={APP_ID}\n\
+         Terminal=false\n\
+         Categories=Game;\n\
+         StartupWMClass={APP_ID}\n",
+        program.display(),
+        quote_exec(program)
+    )
 }
 
 // ── Autostart ──────────────────────────────────────────────────────────────────
@@ -65,14 +164,10 @@ pub fn set_autostart(enable: bool) -> bool {
             Err(e) => e.kind() == ErrorKind::NotFound,
         };
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(program) = appimage().or_else(|| std::env::current_exe().ok()) else {
         return false;
     };
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=NoExcuse Launcher\nExec={}\nIcon={APP_ID}\nTerminal=false\n",
-        quote_exec(&exe)
-    );
-    file.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && fs::write(&file, entry).is_ok()
+    write_with_dirs(&file, desktop_entry(&program).as_bytes())
 }
 
 /// Quotes a program path for the `Exec` key of a desktop entry.
@@ -246,6 +341,46 @@ pub fn spawn_tray_thread() -> UnboundedReceiver<TrayCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_entry_is_claimed_only_from_programs_that_are_gone() {
+        let dir = std::env::temp_dir().join(format!("noexcuse_entry_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (entry, app, other) = (dir.join("x.desktop"), dir.join("New.AppImage"), dir.join("Old.AppImage"));
+
+        assert!(claim_entry(&entry, &app));
+        fs::write(&other, b"").unwrap();
+        fs::write(&entry, desktop_entry(&other)).unwrap();
+        assert!(!claim_entry(&entry, &app));
+        fs::remove_file(&other).unwrap();
+        assert!(claim_entry(&entry, &app));
+        fs::write(&entry, desktop_entry(&app)).unwrap();
+        assert!(!claim_entry(&entry, &app));
+        fs::write(&entry, "[Desktop Entry]\nExec=something\n").unwrap();
+        assert!(!claim_entry(&entry, &app));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn update_replaces_the_appimage_only_with_another_one() {
+        let dir = std::env::temp_dir().join(format!("noexcuse_update_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (new, current) = (dir.join("download"), dir.join("Launcher.AppImage"));
+        fs::write(&current, b"old").unwrap();
+
+        fs::write(&new, b"MZ this is a Windows program").unwrap();
+        assert!(replace_appimage(&new, &current).is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"old");
+
+        fs::write(&new, b"\x7fELF\x02\x01\x01\x00AI\x02 new").unwrap();
+        replace_appimage(&new, &current).unwrap();
+        assert_eq!(fs::read(&current).unwrap(), fs::read(&new).unwrap());
+        assert_eq!(fs::metadata(&current).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn exec_paths_are_quoted() {

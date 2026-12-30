@@ -1,5 +1,5 @@
-//! The programs that build the FG shader packs: compiled on this PC, or else the package's
-//! Windows programs in Wine.
+//! The programs that build the FG shader packs: Linux builds, or else the package's Windows
+//! programs in Wine.
 
 use super::native_tools::NativeTools;
 use super::shaders::log;
@@ -23,7 +23,7 @@ const SOURCES: [&str; 9] = [
 ];
 
 pub struct FgTools {
-    /// Runs the Windows programs. `None` for tools compiled on this PC.
+    /// Runs the Windows programs. `None` for Linux builds.
     wine: Option<Wine>,
     dir: PathBuf,
     dxc: PathBuf,
@@ -37,7 +37,7 @@ impl FgTools {
         work: &Path,
         tx: &UnboundedSender<JobUpdate>,
     ) -> Result<Self, String> {
-        let error = match NativeTools::build(client, FG_REPO, pkg_dir, &SOURCES, work, tx).await {
+        let error = match NativeTools::prepare(client, FG_REPO, pkg_dir, &SOURCES, work, tx).await {
             Ok(tools) => return Ok(Self { wine: None, dir: tools.bin, dxc: tools.dxc }),
             Err(e) => e,
         };

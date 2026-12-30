@@ -76,19 +76,24 @@ On Linux, see [Linux (Experimental)](#linux-experimental).
 
 ## Linux (Experimental)
 
-The launcher runs natively on Linux and installs the mods into games that run through **Proton or Wine**. There is no prebuilt Linux download, so build it from source for personal use:
+The launcher runs natively on Linux and installs the mods into games that run through **Proton or Wine**:
 
-```bash
-scripts/install_linux.sh              # build and install for your user, no root needed
-scripts/install_linux.sh --uninstall
-```
+1. **Download** `NoExcuseLauncher-*-x86_64.AppImage` from the **[Latest Release](https://github.com/versodv/noexcuse-launcher/releases/latest)**. It is one file for all distributions and needs no compiler.
+2. **Start it:** Allow it to run as a program (file properties, or `chmod +x`), then open it. It adds itself to your application menu and updates itself from the **Updates** page. To uninstall it, delete the file.
 
-- **To build:** Rust (`cargo`) and a C and C++ compiler, such as `gcc` and `g++`.
 - **Games it finds:** Steam (native, Flatpak, Snap), Heroic, Lutris, and Epic, GOG, EA, Ubisoft and Battle.net games inside Wine prefixes, plus any folder you add.
-- **Shader packs:** The launcher downloads the source of the mods' shader tools from their own repositories, compiles it on your PC and builds the packs once, without Wine. This needs `g++` or `clang++` (RDNA 4 needs no packs). Without a C++ compiler, it runs the mods' Windows tools in a temporary prefix of a Wine or Proton that is already installed. It never installs Wine or Proton.
+- **Shader packs:** As on Windows, the launcher builds them once on your PC from AMD's official DLLs (RDNA 4 needs none). The tools for this are part of the AppImage. If they do not fit a new mod release, the launcher compiles that release's tools from source when `g++` or `clang++` is installed, or else runs its Windows tools in a Wine or Proton that is already installed.
 - **NoExcuse-SR needs GE-Proton or Proton-CachyOS** for the game. With other versions, AMD's FSR 4.1.2 library cannot identify the GPU and falls back to FSR 3.1.
 - **Launch options:** After an install, the game's panel shows the options the game needs, with a **Copy** button. In Steam they go into **Properties → Launch Options**.
 - **Files:** Settings are in `~/.local/share/NoExcuseLauncher/`, the shared shader caches in `~/.local/share/RDNA3-MLFG/` and `~/.local/share/FSR412_RDNA3_Opt/`.
+
+**Building it yourself** (for personal use) needs Rust (`cargo`) and `g++`:
+
+```bash
+scripts/build_linux.sh                # dist/NoExcuseLauncher-*.AppImage, also needs squashfs-tools
+scripts/install_linux.sh              # or build and install for your user, no root needed
+scripts/install_linux.sh --uninstall
+```
 
 More in [Troubleshooting](docs/TROUBLESHOOTING.md#6-linux--proton-experimental).
 

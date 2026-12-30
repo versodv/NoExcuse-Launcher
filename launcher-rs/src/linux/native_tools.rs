@@ -1,12 +1,15 @@
-//! Compiles the mods' shader tools on the user's PC.
+//! Linux builds of the mods' shader tools.
 //!
 //! The mods' releases contain these tools only as Windows programs, and their licence does not
 //! let anyone else publish builds. It does let every user compile the original source for
-//! personal use. So the launcher downloads the source of the installed release from the mod's
-//! own repository and compiles it unchanged. The headers in `stand_ins/`, which are part of the
-//! launcher, take the place of the Windows ones.
+//! personal use. The headers in `stand_ins/`, which are part of the launcher, take the place of
+//! the Windows ones.
+//!
+//! Official builds of the launcher bring the tools along, compiled by `scripts/build_linux.sh`.
+//! If they do not fit the installed mod, or in a launcher built from source, the launcher
+//! downloads the source of the installed release from the mod's repository and compiles it.
 
-use super::shaders::log;
+use super::shaders::{log, pack_version, STAMP};
 use super::wine::find_in_path;
 use crate::core::updater::{extract_zip_pure, sha256_file_hex, JobUpdate};
 use std::fs;
@@ -29,8 +32,27 @@ const STAND_INS: [(&str, &str); 5] = [
     ("fsr412_shaders.h", include_str!("stand_ins/fsr412_shaders.h")),
 ];
 
-pub fn find_compiler() -> Option<PathBuf> {
+fn find_compiler() -> Option<PathBuf> {
     ["g++", "clang++", "c++"].into_iter().find_map(find_in_path)
+}
+
+/// `lib/noexcuse-launcher/tools` next to the `bin` folder that the launcher runs from.
+fn bundle_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.parent()?.join("lib/noexcuse-launcher/tools"))
+}
+
+/// Tools in `bundle` that produce the pack version that the installed release of `repo` expects.
+/// Mods only raise that version when their tools change, so it outlasts most mod updates.
+fn bundled_tools(bundle: &Path, repo: &str, pkg_dir: &Path) -> Option<PathBuf> {
+    let dir = bundle.join(Path::new(repo).file_name()?);
+    let version = fs::read_to_string(dir.join(STAMP)).ok()?;
+    (version.trim() == pack_version(pkg_dir).ok()?).then_some(dir)
+}
+
+/// Whether `NativeTools::prepare` has a chance to succeed.
+pub fn available(repo: &str, pkg_dir: &Path) -> bool {
+    find_compiler().is_some() || bundle_dir().is_some_and(|b| bundled_tools(&b, repo, pkg_dir).is_some())
 }
 
 pub struct NativeTools {
@@ -40,9 +62,9 @@ pub struct NativeTools {
 }
 
 impl NativeTools {
-    /// Compiles `sources`, paths inside the `repo` that `pkg_dir` is a release of. `work` is an
-    /// empty directory that lives as long as the tools are needed.
-    pub async fn build(
+    /// Finds or compiles `sources`, paths inside the `repo` that `pkg_dir` is a release of.
+    /// `work` is an empty directory that lives as long as the tools are needed.
+    pub async fn prepare(
         client: &reqwest::Client,
         repo: &str,
         pkg_dir: &Path,
@@ -50,6 +72,9 @@ impl NativeTools {
         work: &Path,
         tx: &Tx,
     ) -> Result<Self, String> {
+        if let Some(bin) = bundle_dir().and_then(|b| bundled_tools(&b, repo, pkg_dir)) {
+            return Ok(Self { bin, dxc: ensure_dxc(client, work, tx).await? });
+        }
         let compiler = find_compiler().ok_or("No C++ compiler (g++ or clang++) is installed")?;
         let tag = release_tag(pkg_dir).ok_or("The version of the installed mod package is unknown")?;
         let dxc = ensure_dxc(client, work, tx).await?;
@@ -168,6 +193,24 @@ mod tests {
         assert_eq!(tag("/d/packages/sr/v2.2.6/noexcuse-sr").as_deref(), Some("v2.2.6"));
         assert_eq!(tag("/d/packages/fg"), None);
         assert_eq!(tag("/d/downloads/fg/v1.7.3"), None);
+    }
+
+    #[test]
+    fn bundled_tools_are_used_only_for_their_pack_version() {
+        let dir = std::env::temp_dir().join(format!("noexcuse_bundle_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (bundle, pkg) = (dir.join("tools"), dir.join("pkg"));
+        fs::create_dir_all(bundle.join("noexcuse-fg")).unwrap();
+        fs::create_dir_all(&pkg).unwrap();
+        let find = || bundled_tools(&bundle, "versodv/noexcuse-fg", &pkg);
+
+        fs::write(pkg.join("install_game.ps1"), "$ShaderPackVer = \"v1.7.3\"\r\n").unwrap();
+        assert_eq!(find(), None);
+        fs::write(bundle.join("noexcuse-fg").join(STAMP), "v1.7.3\n").unwrap();
+        assert_eq!(find(), Some(bundle.join("noexcuse-fg")));
+        fs::write(pkg.join("install_game.ps1"), "$ShaderPackVer = \"v1.8.0\"\r\n").unwrap();
+        assert_eq!(find(), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Uses the Windows names the way the mods' tools do.

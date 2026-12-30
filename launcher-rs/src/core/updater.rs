@@ -597,7 +597,7 @@ async fn fetch_latest_release_web_fallback(
             ri.zip_url = format!("{dl_base}/{}", ri.zip_name);
         }
         "launcher" => {
-            ri.setup_name = format!("NoExcuseLauncher-Setup-{tag}.exe");
+            ri.setup_name = setup_asset_name(&tag);
             ri.setup_url = format!("{dl_base}/{}", ri.setup_name);
             ri.zip_name = format!("noexcuse-launcher-{tag}-portable.zip");
             ri.zip_url = format!("{dl_base}/{}", ri.zip_name);
@@ -755,7 +755,7 @@ pub async fn fetch_latest_release(
                 } else if fallback_zip.is_none() {
                     fallback_zip = Some((nm.to_string(), dl.to_string(), sz));
                 }
-            } else if nl.ends_with(".exe") && nl.contains("setup") && ri.setup_url.is_empty() {
+            } else if is_setup_asset(&nl) && ri.setup_url.is_empty() {
                 ri.setup_name = nm.to_string();
                 ri.setup_url = dl.to_string();
                 ri.setup_size = sz;
@@ -1154,8 +1154,33 @@ pub fn launch_silent_self_update(setup_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn launch_silent_self_update(_setup_path: &Path) -> Result<(), String> {
-    Err("Self-update is only supported on Windows.".into())
+pub fn launch_silent_self_update(setup_path: &Path) -> Result<(), String> {
+    crate::linux::desktop::install_update(setup_path)
+}
+
+#[cfg(windows)]
+pub fn can_self_update() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub use crate::linux::desktop::can_self_update;
+
+/// Name of the release file that installs the launcher on this system.
+fn setup_asset_name(tag: &str) -> String {
+    if cfg!(windows) {
+        format!("NoExcuseLauncher-Setup-{tag}.exe")
+    } else {
+        format!("NoExcuseLauncher-{tag}-x86_64.AppImage")
+    }
+}
+
+fn is_setup_asset(lowercase_name: &str) -> bool {
+    if cfg!(windows) {
+        lowercase_name.ends_with(".exe") && lowercase_name.contains("setup")
+    } else {
+        lowercase_name.ends_with(".appimage")
+    }
 }
 
 fn dir_needs_admin(dir: &Path) -> bool {
