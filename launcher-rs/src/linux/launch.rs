@@ -8,6 +8,9 @@ use crate::gpu::GpuInfo;
 use std::path::Path;
 use std::process::Command;
 
+/// Lets vkd3d-proton run AMD's FP8 shaders on RDNA 3, which is what the FG core uses.
+const RDNA3_FP8: &str = "DXIL_SPIRV_CONFIG=wmma_rdna3_workaround";
+
 /// Environment variables that the installed mods need in this game, as `NAME=value`.
 pub fn required_env(g: &GameEntry, gpu: &GpuInfo) -> Vec<String> {
     let mut env = Vec::new();
@@ -32,11 +35,16 @@ pub fn required_env(g: &GameEntry, gpu: &GpuInfo) -> Vec<String> {
     if !proxies.is_empty() {
         env.push(format!("WINEDLLOVERRIDES=\"{}=n,b\"", proxies.join(",")));
     }
-    // Lets vkd3d-proton run AMD's FP8 shaders on RDNA 3, which is what the FG core uses.
     if (g.fg_installed || g.opti_fg_installed) && gpu.is_rdna3() {
-        env.push("DXIL_SPIRV_CONFIG=wmma_rdna3_workaround".into());
+        env.push(RDNA3_FP8.into());
     }
     env
+}
+
+/// Whether the launch options keep SR from working. With FP8 available, AMD's FSR 4.1.2 library
+/// uses its RDNA 4 shaders, and SR only replaces the INT8 ones. Under OptiScaler both work.
+pub fn fp8_disables_sr(g: &GameEntry, gpu: &GpuInfo) -> bool {
+    g.sr_installed && required_env(g, gpu).iter().any(|e| e == RDNA3_FP8)
 }
 
 /// `required_env` in the form the game's launcher expects.
@@ -174,6 +182,19 @@ mod tests {
             launch_options(&g, &rdna3).as_deref(),
             Some("WINEDLLOVERRIDES=\"winmm,dxgi=n,b\"\nDXIL_SPIRV_CONFIG=wmma_rdna3_workaround")
         );
+    }
+
+    #[test]
+    fn fp8_conflicts_only_with_standalone_sr() {
+        let mut g = steam_game();
+        g.sr_installed = true;
+        assert!(!fp8_disables_sr(&g, &gpu(0x747E)));
+        g.fg_installed = true;
+        assert!(fp8_disables_sr(&g, &gpu(0x747E)));
+        assert!(!fp8_disables_sr(&g, &gpu(0x73BF)));
+        g.sr_installed = false;
+        g.opti_sr_installed = true;
+        assert!(!fp8_disables_sr(&g, &gpu(0x747E)));
     }
 
     #[test]

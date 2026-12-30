@@ -56,6 +56,9 @@ fn view_launch_options<'a>(
     } else {
         col = col.push(title);
     }
+    if crate::linux::launch::fp8_disables_sr(game, &app.gpu_info) {
+        col = col.push(hint(s.launch_opts_sr_fp8));
+    }
     if needs_amd_proton {
         col = col.push(hint(s.launch_opts_sr_proton));
     }
@@ -1007,9 +1010,11 @@ pub fn view_game_drawer<'a>(
         );
     }
 
-    if game.fg_installed || game.sr_installed || game.opti_fg_installed || game.opti_sr_installed {
-        let mut hint = s.drawer_hotkeys_hint.to_string();
-        if game.has_optiscaler {
+    let standalone = game.fg_installed || game.sr_installed;
+    if standalone || game.opti_fg_installed || game.opti_sr_installed {
+        // As OptiScaler plugins, the mods hide their own menu and add a tab to OptiScaler's.
+        let mut hint = if standalone { s.drawer_hotkeys_hint } else { s.drawer_hotkeys_hint_opti }.to_string();
+        if standalone && game.has_optiscaler {
             hint.push_str("  •  [Insert] OptiScaler");
         }
         mod_col = mod_col.push(
