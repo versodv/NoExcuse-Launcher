@@ -88,6 +88,9 @@ fn find_amd_proton_in(dirs: &[PathBuf]) -> Result<PathBuf, String> {
         })
 }
 
+/// How long the server waits for the next program. It also ends a server whose launcher crashed.
+const SERVER_LINGER_SECS: u32 = 60;
+
 const VKD3D_DIR: &str = "lib/wine/vkd3d-proton/x86_64-windows";
 const DXVK_DIR: &str = "lib/wine/dxvk/x86_64-windows";
 
@@ -122,27 +125,35 @@ impl Wine {
     async fn boot(bin: PathBuf, overrides: &'static str) -> Result<Self, String> {
         let prefix = scratch_dir("wine")?;
         let wine = Wine { bin, prefix, overrides };
-        wine.setup(&["wineboot", "-i"]).await?;
-        // Without a display, Proton 11 hangs in display enumeration unless the null driver
-        // is selected explicitly.
-        wine.setup(&["reg", "add", r"HKCU\Software\Wine\Drivers", "/v", "Graphics", "/d", "null", "/f"])
-            .await?;
-        Ok(wine)
-    }
-
-    async fn setup(&self, args: &[&str]) -> Result<(), String> {
-        let status = self
-            .command(Path::new(args[0]))
-            .args(&args[1..])
+        // One server has to live from `wineboot` until the last tool. `wineboot` records the
+        // GPUs in registry keys that are lost with the server. A program that starts Vulkan
+        // first would then enumerate them itself, and Proton 11 deadlocks doing that from
+        // within its own Vulkan initialization.
+        wine.server(&format!("-p{SERVER_LINGER_SECS}"));
+        let status = wine
+            .command(Path::new("wineboot"))
+            .arg("-i")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await
-            .map_err(|e| format!("Failed to start {}: {e}", self.bin.display()))?;
+            .map_err(|e| format!("Failed to start {}: {e}", wine.bin.display()))?;
         if !status.success() {
-            return Err(format!("{} could not create a prefix ({status})", self.bin.display()));
+            return Err(format!("{} could not create a prefix ({status})", wine.bin.display()));
         }
-        Ok(())
+        Ok(wine)
+    }
+
+    fn server(&self, flag: &str) {
+        let server = self.bin.with_file_name("wineserver");
+        let server = if server.is_file() { server } else { "wineserver".into() };
+        let _ = std::process::Command::new(server)
+            .arg(flag)
+            .env("WINEPREFIX", &self.prefix)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     pub fn description(&self) -> String {
@@ -170,16 +181,8 @@ impl Wine {
 
 impl Drop for Wine {
     fn drop(&mut self) {
-        let server = self.bin.with_file_name("wineserver");
-        let server = if server.is_file() { server } else { "wineserver".into() };
-        for flag in ["-k", "-w"] {
-            let _ = std::process::Command::new(&server)
-                .arg(flag)
-                .env("WINEPREFIX", &self.prefix)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        self.server("-k");
+        self.server("-w");
         let _ = std::fs::remove_dir_all(&self.prefix);
     }
 }
@@ -189,12 +192,24 @@ pub fn win_arg(path: &Path) -> OsString {
     format!("Z:{}", path.to_string_lossy().replace('/', "\\")).into()
 }
 
+/// Removes the `<name>-<pid>` directories of launchers that were killed during a build.
+fn remove_stale(base: &Path) {
+    for entry in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let pid = name.to_str().and_then(|n| n.rsplit_once('-')?.1.parse::<u32>().ok());
+        if pid.is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 /// New empty directory under `~/.cache`. `/tmp` is often a small tmpfs, and a Wine prefix
 /// alone takes several hundred megabytes.
 pub fn scratch_dir(name: &str) -> Result<PathBuf, String> {
     let base = dirs::cache_dir()
         .ok_or("Could not resolve the cache directory")?
         .join("noexcuse-launcher");
+    remove_stale(&base);
     let dir = base.join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
@@ -205,6 +220,21 @@ pub fn scratch_dir(name: &str) -> Result<PathBuf, String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_leftovers_of_dead_launchers_are_removed() {
+        let dir = std::env::temp_dir().join(format!("noexcuse_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let running = format!("wine-{}", std::process::id());
+        // Above the kernel's limit, so no process can have it.
+        for name in ["sr-shaders-4194305", &running, "other"] {
+            fs::create_dir_all(dir.join(name).join("sub")).unwrap();
+        }
+        remove_stale(&dir);
+        assert!(!dir.join("sr-shaders-4194305").exists());
+        assert!(dir.join(&running).exists() && dir.join("other").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn sr_uses_only_proton_builds_that_report_the_gpu_family() {

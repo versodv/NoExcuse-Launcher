@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 
@@ -69,6 +70,18 @@ fn log(tx: &Tx, line: impl Into<String>) {
     let _ = tx.send(JobUpdate::Log(line.into()));
 }
 
+/// Runs one of the packages' tools. The limit is far above what a slow CPU needs and only keeps
+/// a tool that hangs inside Wine from blocking the launcher forever.
+async fn run_tool(name: &str, cmd: tokio::process::Command, tx: &Tx) -> Result<(), String> {
+    const LIMIT: Duration = Duration::from_secs(20 * 60);
+    match tokio::time::timeout(LIMIT, run_cmd_streaming(cmd, tx)).await {
+        Ok(Ok(0)) => Ok(()),
+        Ok(Ok(code)) => Err(format!("{name} failed (exit code {code})")),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(format!("{name} did not finish within {} minutes and was stopped", LIMIT.as_secs() / 60)),
+    }
+}
+
 /// Moves finished packs into the cache and stamps them last, so an interrupted build is
 /// never mistaken for a complete one.
 fn publish(work: &Path, cache: &Path, packs: &[&str], version: &str) -> Result<(), String> {
@@ -96,8 +109,8 @@ pub async fn ensure_fg_packs(
     if is_current(cache, &version, &FG_PACKS) {
         return Ok(());
     }
+    let dxc = ensure_dxc_exe(client, tx).await?; // before Wine, whose server does not wait long
     let wine = Wine::start().await?;
-    let dxc = ensure_dxc_exe(client, tx).await?;
     log(tx, format!("[INFO] Building the FG shader packs once, using {}...", wine.description()));
 
     let work = Scratch(scratch_dir("fg-shaders")?);
@@ -181,8 +194,8 @@ pub async fn ensure_sr_pack(
     if is_current(cache, &version, &[SR_PACK]) {
         return Ok(());
     }
+    let dxc = ensure_dxc_exe(client, tx).await?; // before Wine, whose server does not wait long
     let wine = Wine::start_d3d12().await?;
-    let dxc = ensure_dxc_exe(client, tx).await?;
     log(tx, format!("[INFO] Building the SR shader cache once, using {}...", wine.description()));
 
     let work = Scratch(scratch_dir("sr-shaders")?);
@@ -195,10 +208,7 @@ pub async fn ensure_sr_pack(
         .arg("--shaders")
         .arg(win_arg(&pkg_dir.join("shaders")))
         .current_dir(&work.0);
-    let code = run_cmd_streaming(cmd, tx).await?;
-    if code != 0 {
-        return Err(format!("The SR shader build failed (exit code {code})"));
-    }
+    run_tool("fsr412_transpiler.exe", cmd, tx).await?;
     publish(&work.0, cache, &[SR_PACK], &version)?;
     log(tx, "[OK] SR shader cache is ready and shared by all games");
     Ok(())
@@ -248,10 +258,7 @@ impl FgBuild<'_> {
         }
         let mut cmd = self.wine.command(&exe);
         cmd.args(args);
-        match run_cmd_streaming(cmd, self.tx).await? {
-            0 => Ok(()),
-            code => Err(format!("{name}.exe failed (exit code {code})")),
-        }
+        run_tool(&format!("{name}.exe"), cmd, self.tx).await
     }
 
     /// Compiles every `<pass><suffix>.hlsl` in `src` to `<pass><suffix>.dxbc` in `dst`.
