@@ -55,15 +55,25 @@ Check these 4 things in order:
 
 ## 6. Linux / Proton (Experimental)
 
-- **NoExcuse-FG:** Works on Linux/Proton (`vkd3d-proton` + Mesa RADV) via manual modular install:
-  1. Rename `amd_fidelityfx_framegeneration_dx12.dll` → `amd_fidelityfx_framegeneration_dx12.dll.old`.
-  2. Copy NoExcuse-FG's `amd_fidelityfx_framegeneration_dx12.dll`, `rdna3_mlfg.ini`, and your official AMD FSR 4.0.2 DLL as `fsr402_core.dll`.
-  3. On **RDNA 3 GPUs**, add the Steam launch option:
-     ```bash
-     DXIL_SPIRV_CONFIG=wmma_rdna3_workaround %command%
-     ```
-  4. Shader packs use **LZNT1 / RAW** so they build and load cleanly under Wine/Proton.
-- **NoExcuse Launcher** is Windows-only (native Rust `iced`/DX12 desktop app).
+**NoExcuse Launcher** has a native Linux version that does the install steps for you. See [Linux in the README](../README.md#linux-experimental).
+
+- **The mod does nothing in-game:** Check that the launch options from the game's panel are set. They depend on the GPU and on how the mod was installed:
+  - `DXIL_SPIRV_CONFIG=wmma_rdna3_workaround` lets FG run AMD's FP8 shaders on RDNA 3.
+  - `WINEDLLOVERRIDES="dxgi=n,b"` makes Wine load a mod or OptiScaler that is installed under a system DLL's name.
+- **NoExcuse-SR shows FSR 3.1, or its shader build finds no FSR 4.1.2 passes:** Use **GE-Proton** or **Proton-CachyOS**. AMD's library asks the driver for the GPU family, and other Wine and Proton versions do not answer that.
+- **NoExcuse-SR asks you to start the game first:** Games with a single `amd_fidelityfx_dx12.dll` keep the shader cache in their Proton prefix, which exists only after the first start.
+- **"No write permission":** The launcher never asks for root on Linux. Change the owner of the game folder, or remount the drive as writable.
+- **Closing the window quits the launcher:** GNOME shows tray icons only with an extension such as AppIndicator. Without a tray, the launcher exits instead of staying hidden.
+- **Play does not start the game:** The launcher starts Steam and Heroic games and games in a plain Wine prefix. Start others, such as Lutris or Bottles games, from their own program.
+
+**Installing NoExcuse-FG by hand** (`vkd3d-proton` + Mesa RADV, modular games):
+1. Rename `amd_fidelityfx_framegeneration_dx12.dll` → `amd_fidelityfx_framegeneration_dx12.dll.old`.
+2. Copy NoExcuse-FG's `amd_fidelityfx_framegeneration_dx12.dll`, `rdna3_mlfg.ini`, and your official AMD FSR 4.0.2 DLL as `fsr402_core.dll`.
+3. On **RDNA 3 GPUs**, add the Steam launch option:
+   ```bash
+   DXIL_SPIRV_CONFIG=wmma_rdna3_workaround %command%
+   ```
+4. Shader packs use **LZNT1 / RAW** so they build and load cleanly under Wine/Proton.
 
 ---
 
