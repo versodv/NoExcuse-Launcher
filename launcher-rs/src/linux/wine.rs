@@ -47,11 +47,15 @@ fn proton_builds_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
     builds.into_iter().rev().map(|(_, p)| p).collect()
 }
 
+pub fn find_in_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
 /// `wine` from `PATH`.
 pub fn find_system_wine() -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|d| d.join("wine"))
-        .find(|p| p.is_file())
+    find_in_path("wine")
 }
 
 /// `wine` from `PATH`, else the most recently updated Proton build.
@@ -97,10 +101,7 @@ const DXVK_DIR: &str = "lib/wine/dxvk/x86_64-windows";
 impl Wine {
     /// For console programs that do not use the GPU.
     pub async fn start() -> Result<Self, String> {
-        let bin = find_wine().ok_or(
-            "Building the shader cache needs Wine or Proton, and neither was found. \
-             Install Wine from your distribution, or any Proton version from Steam, then try again.",
-        )?;
+        let bin = find_wine().ok_or("Neither Wine nor Proton was found")?;
         Self::boot(bin, OVERRIDES).await
     }
 

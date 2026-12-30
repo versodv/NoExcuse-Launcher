@@ -3,6 +3,7 @@
 //! The build order and compiler flags follow the script that ships in the same package, which
 //! stays the reference when a new mod release changes them.
 
+use super::fg_tools::FgTools;
 use super::wine::{scratch_dir, win_arg, Wine};
 use crate::core::updater::{ensure_dxc_exe, run_cmd_streaming, JobUpdate};
 use std::ffi::OsString;
@@ -66,7 +67,7 @@ impl Drop for Scratch {
     }
 }
 
-fn log(tx: &Tx, line: impl Into<String>) {
+pub(super) fn log(tx: &Tx, line: impl Into<String>) {
     let _ = tx.send(JobUpdate::Log(line.into()));
 }
 
@@ -109,18 +110,16 @@ pub async fn ensure_fg_packs(
     if is_current(cache, &version, &FG_PACKS) {
         return Ok(());
     }
-    let dxc = ensure_dxc_exe(client, tx).await?; // before Wine, whose server does not wait long
-    let wine = Wine::start().await?;
-    log(tx, format!("[INFO] Building the FG shader packs once, using {}...", wine.description()));
-
+    log(tx, "[INFO] Building the FG shader packs once...");
     let work = Scratch(scratch_dir("fg-shaders")?);
-    let tools = pkg_dir.join("tools_bin");
-    let build = FgBuild { wine: &wine, dxc: &dxc, tools: &tools, tx };
+    let tools = FgTools::prepare(client, pkg_dir, &work.dir("tools")?, tx).await?;
+    let build = FgBuild { tools: &tools, tx };
+    let arg = |p: &Path| tools.arg(p);
 
     log(tx, "[1/4] Extracting and disassembling the FSR 4.0.2 shaders...");
     let all = work.dir("all_4k")?;
     let ll = work.dir("all_4k_ll")?;
-    build.tool("extract_4k_shaders", &[win_arg(core), win_arg(&all)]).await?;
+    build.tool("extract_4k_shaders", &[arg(core), arg(&all)]).await?;
     let extracted = passes(&all, ".dxbc")?;
     if extracted.len() < 180 {
         return Err(format!(
@@ -131,7 +130,7 @@ pub async fn ensure_fg_packs(
     let dumps = extracted
         .iter()
         .map(|pass| Dxc {
-            args: vec!["-dumpbin".into(), win_arg(&all.join(format!("{pass}.dxbc")))],
+            args: vec!["-dumpbin".into(), arg(&all.join(format!("{pass}.dxbc")))],
             stdout_to: Some(ll.join(format!("{pass}.ll"))),
         })
         .collect();
@@ -139,29 +138,29 @@ pub async fn ensure_fg_packs(
 
     log(tx, "[2/4] Building the RDNA 3 pack...");
     let island = work.dir("island")?;
-    build.tool("transpile_fp8_island", &[win_arg(&ll), win_arg(&island)]).await?;
-    build.tool("gen_rdna3_fasternet", &[win_arg(&island), "1".into(), "4".into()]).await?;
+    build.tool("transpile_fp8_island", &[arg(&ll), arg(&island)]).await?;
+    build.tool("gen_rdna3_fasternet", &[arg(&island), "1".into(), "4".into()]).await?;
     build.compile(&island, "_fp16", &island, true).await?;
-    let out = |i: usize| win_arg(&work.0.join(FG_PACKS[i]));
-    build.tool("pack_island", &[win_arg(&island), out(0)]).await?;
+    let out = |i: usize| arg(&work.0.join(FG_PACKS[i]));
+    build.tool("pack_island", &[arg(&island), out(0)]).await?;
 
     log(tx, "[3/4] Building the RDNA 2 pack...");
     let raw = work.dir("rdna2_raw")?;
     let r2 = work.dir("rdna2")?;
-    build.tool("transpile_rdna2_swm", &[win_arg(&ll), win_arg(&raw)]).await?;
-    build.tool("patch_rdna2_fast_swm", &[win_arg(&raw), win_arg(&r2)]).await?;
-    build.tool("gen_rdna2_conv", &[win_arg(&r2)]).await?;
-    build.tool("gen_rdna2_fasternet", &[win_arg(&r2)]).await?;
+    build.tool("transpile_rdna2_swm", &[arg(&ll), arg(&raw)]).await?;
+    build.tool("patch_rdna2_fast_swm", &[arg(&raw), arg(&r2)]).await?;
+    build.tool("gen_rdna2_conv", &[arg(&r2)]).await?;
+    build.tool("gen_rdna2_fasternet", &[arg(&r2)]).await?;
     build.compile(&r2, "_rdna2", &r2, true).await?;
-    build.tool("pack_rdna2", &[win_arg(&r2), win_arg(&island), out(1)]).await?;
+    build.tool("pack_rdna2", &[arg(&r2), arg(&island), out(1)]).await?;
 
     log(tx, "[4/4] Building the RDNA 2 INT8 packs...");
     for (i, flag) in [(2, "--int8"), (3, "--int8-static")] {
         // Passes the INT8 generators do not replace keep their FP16 version.
         let dir = work.dir(flag.trim_start_matches('-'))?;
         copy_shaders(&r2, &dir, "_rdna2.dxbc")?;
-        build.tool("gen_rdna2_conv", &[win_arg(&dir), flag.into()]).await?;
-        build.tool("gen_rdna2_fasternet", &[win_arg(&dir), flag.into()]).await?;
+        build.tool("gen_rdna2_conv", &[arg(&dir), flag.into()]).await?;
+        build.tool("gen_rdna2_fasternet", &[arg(&dir), flag.into()]).await?;
         build.compile(&dir, "_rdna2", &dir, true).await?;
 
         let odd = if flag == "--int8-static" {
@@ -173,7 +172,7 @@ pub async fn ensure_fg_packs(
             island.clone()
         };
         build
-            .tool("pack_rdna2", &[win_arg(&dir), win_arg(&odd), out(i), flag.into()])
+            .tool("pack_rdna2", &[arg(&dir), arg(&odd), out(i), flag.into()])
             .await?;
     }
 
@@ -244,21 +243,15 @@ struct Dxc {
 }
 
 struct FgBuild<'a> {
-    wine: &'a Wine,
-    dxc: &'a Path,
-    tools: &'a Path,
+    tools: &'a FgTools,
     tx: &'a Tx,
 }
 
 impl FgBuild<'_> {
     async fn tool(&self, name: &str, args: &[OsString]) -> Result<(), String> {
-        let exe = self.tools.join(format!("{name}.exe"));
-        if !exe.is_file() {
-            return Err(format!("This NoExcuse-FG package has no {name}.exe"));
-        }
-        let mut cmd = self.wine.command(&exe);
+        let mut cmd = self.tools.tool(name)?;
         cmd.args(args);
-        run_tool(&format!("{name}.exe"), cmd, self.tx).await
+        run_tool(name, cmd, self.tx).await
     }
 
     /// Compiles every `<pass><suffix>.hlsl` in `src` to `<pass><suffix>.dxbc` in `dst`.
@@ -274,8 +267,8 @@ impl FgBuild<'_> {
                 args.extend([
                     "-O3".into(),
                     "-Fo".into(),
-                    win_arg(&dst.join(format!("{pass}{suffix}.dxbc"))),
-                    win_arg(&src.join(format!("{pass}{suffix}.hlsl"))),
+                    self.tools.arg(&dst.join(format!("{pass}{suffix}.dxbc"))),
+                    self.tools.arg(&src.join(format!("{pass}{suffix}.hlsl"))),
                 ]);
                 Dxc { args, stdout_to: None }
             })
@@ -292,7 +285,7 @@ impl FgBuild<'_> {
                     done.map_err(|e| e.to_string())??;
                 }
             }
-            let mut cmd = self.wine.command(self.dxc);
+            let mut cmd = self.tools.dxc();
             cmd.args(&task.args).stdout(Stdio::piped()).stderr(Stdio::piped());
             running.spawn(async move {
                 let out = cmd.output().await.map_err(|e| format!("Failed to run dxc: {e}"))?;

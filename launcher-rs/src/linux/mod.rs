@@ -2,6 +2,7 @@
 //! packages' PowerShell scripts. None of these modules depend on the UI.
 
 pub mod desktop;
+pub mod fg_tools;
 pub mod games;
 pub mod install;
 pub mod launch;

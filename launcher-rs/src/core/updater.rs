@@ -854,7 +854,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn extract_zip_pure(zip_path: &Path, dst_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_zip_pure(zip_path: &Path, dst_dir: &Path) -> Result<(), String> {
     if dst_dir.exists() {
         let _ = fs::remove_dir_all(dst_dir);
     }

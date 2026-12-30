@@ -7,7 +7,7 @@
 
 use super::games;
 use super::shaders::{self, FG_PACKS, SR_PACK};
-use super::wine::{find_amd_proton, find_wine};
+use super::wine::find_amd_proton;
 use crate::core::pe::PeFile;
 use crate::core::scanner::{
     is_noexcuse_fg_pe, is_noexcuse_sr_pe, join_ci, read_pe_version, PeVersionInfo,
@@ -197,19 +197,19 @@ async fn prepare_assets(
         return Ok(assets); // runs AMD's own shaders
     }
     match kind {
-        // RDNA 3 can run AMD's FP8 shaders through vkd3d-proton with a launch option, so the
-        // packs are only a fallback there. Older GPUs cannot do without them.
-        Mod::Fg if gpu.is_rdna3() && find_wine().is_none() => {
-            log(
+        Mod::Fg => match shaders::ensure_fg_packs(&client, pkg_dir, &core, &cache, tx).await {
+            Ok(()) => assets.extend(FG_PACKS.map(|p| (cache.join(p), p))),
+            // RDNA 3 can run AMD's FP8 shaders through vkd3d-proton with a launch option, so the
+            // packs are only a fallback there. Older GPUs cannot do without them.
+            Err(e) if gpu.is_rdna3() => log(
                 tx,
-                "[WARN] Wine was not found, so no fallback shader packs were built. Set the \
-                 launch options shown in the game's panel, or frame generation stays on FSR 3.1.",
-            );
-        }
-        Mod::Fg => {
-            shaders::ensure_fg_packs(&client, pkg_dir, &core, &cache, tx).await?;
-            assets.extend(FG_PACKS.map(|p| (cache.join(p), p)));
-        }
+                format!(
+                    "[WARN] No fallback shader packs were built. Set the launch options shown in \
+                     the game's panel, or frame generation stays on FSR 3.1. Reason: {e}"
+                ),
+            ),
+            Err(e) => return Err(e),
+        },
         Mod::Sr => {
             shaders::ensure_sr_pack(&client, pkg_dir, &core, &cache, tx).await?;
             assets.push((cache.join(SR_PACK), SR_PACK));
