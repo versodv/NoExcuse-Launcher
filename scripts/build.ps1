@@ -1,5 +1,6 @@
 param(
     [string]$MingwBin = (Join-Path $env:USERPROFILE ".gemini\antigravity\scratch\toolchain\w64devkit\bin"),
+    [string]$WixBin = "",
     [switch]$LegacyCpp
 )
 
@@ -18,7 +19,8 @@ if ($verHeader -notmatch '#define\s+NE_LAUNCHER_VER_STR\s+"([^"]+)"') {
     throw "Could not parse NE_LAUNCHER_VER_STR from src/version.h"
 }
 $launcherVer = $Matches[1]
-$setupExeName = "NoExcuseLauncher-Setup-v$launcherVer.exe"
+$msiVer = if ($launcherVer -match '^(\d+\.\d+\.\d+)') { $Matches[1] } else { "2.2.0" }
+$setupMsiName = "NoExcuseLauncher-Setup-v$launcherVer.msi"
 
 if ($LegacyCpp) {
     Write-Host "=== [1/4] Compiling legacy C++ resources (icon + embedded UI + version info v$launcherVer) ==="
@@ -59,37 +61,63 @@ if ($LegacyCpp) {
 Copy-Item "$root\assets\noexcuse.ico" "$root\dist\noexcuse.ico" -Force
 Copy-Item "$root\scripts\install_launcher.ps1", "$root\scripts\Install_NoExcuse_Launcher.bat" "$root\dist\" -Force
 
-Write-Host "`n=== [3/4] Compiling setup resources (embedded launcher EXE + icon) ==="
-Push-Location "$root\src"
-windres setup.rc -O coff -o "$root\build\setup_res.o"
-if ($LASTEXITCODE -ne 0) { Pop-Location; throw "windres setup.rc failed ($LASTEXITCODE)" }
-Pop-Location
+# Locate WiX Toolset v3.14 (candle.exe + light.exe)
+$wixCandidates = @(
+    $WixBin,
+    (Join-Path $env:LOCALAPPDATA "NoExcuse-Tools\wix314"),
+    "C:\Program Files (x86)\WiX Toolset v3.14\bin",
+    "C:\Program Files (x86)\WiX Toolset v3.11\bin"
+)
+$resolvedWix = ""
+foreach ($c in $wixCandidates) {
+    if ($c -and (Test-Path (Join-Path $c "candle.exe")) -and (Test-Path (Join-Path $c "light.exe"))) {
+        $resolvedWix = $c
+        break
+    }
+}
+if (!$resolvedWix) {
+    $cmd = Get-Command candle.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $resolvedWix = Split-Path $cmd.Source -Parent }
+}
+if (!$resolvedWix) {
+    throw "WiX Toolset v3 (candle.exe/light.exe) not found. Install WiX 3.14 or pass -WixBin."
+}
 
-Write-Host "=== [4/4] Compiling standalone $setupExeName ==="
-g++ -std=c++17 -O2 -s -mwindows -municode -static -static-libgcc -static-libstdc++ `
-    -Isrc src\setup_main.cpp build\setup_res.o `
-    -lole32 -luuid -lshell32 -lgdi32 -lcomctl32 -ldwmapi -ladvapi32 -luser32 `
-    -o "dist\$setupExeName"
-if ($LASTEXITCODE -ne 0) { throw "g++ setup failed ($LASTEXITCODE)" }
+$candle = Join-Path $resolvedWix "candle.exe"
+$light  = Join-Path $resolvedWix "light.exe"
+
+Write-Host "`n=== [3/4] Compiling WiX MSI object (v$msiVer) ==="
+& $candle -nologo -arch x64 `
+    "-dProductVersion=$msiVer" `
+    "-dExePath=$root\dist\NoExcuseLauncher.exe" `
+    "-dIconPath=$root\dist\noexcuse.ico" `
+    -out "$root\build\NoExcuseLauncher.wixobj" `
+    "$root\installer\NoExcuseLauncher.wxs"
+if ($LASTEXITCODE -ne 0) { throw "WiX candle.exe failed ($LASTEXITCODE)" }
+
+Write-Host "=== [4/4] Linking Windows Installer package $setupMsiName ==="
+# Suppress ICE91 (per-user files in LocalAppDataFolder are intentional for non-admin installs)
+& $light -nologo -sice:ICE91 `
+    -out "$root\dist\$setupMsiName" `
+    "$root\build\NoExcuseLauncher.wixobj"
+if ($LASTEXITCODE -ne 0) { throw "WiX light.exe failed ($LASTEXITCODE)" }
 
 $objdump = Get-Command objdump.exe -ErrorAction SilentlyContinue
 if ($objdump) {
     Write-Host "`n=== Auditing binary DLL imports ==="
-    foreach ($binName in @("NoExcuseLauncher.exe", $setupExeName)) {
-        $binPath = "$root\dist\$binName"
-        $deps = (& $objdump.Source -p $binPath | Select-String "DLL Name:") -replace '^\s*DLL Name:\s*', '' | ForEach-Object { $_.Trim() }
-        Write-Host ("  {0} -> {1}" -f $binName, ($deps -join ", "))
-        foreach ($d in $deps) {
-            if ($d -match "(?i)winpthread|libstdc|libgcc|msys-|cygwin|webview2") {
-                throw "Forbidden runtime dependency in ${binName}: $d"
-            }
+    $binPath = "$root\dist\NoExcuseLauncher.exe"
+    $deps = (& $objdump.Source -p $binPath | Select-String "DLL Name:") -replace '^\s*DLL Name:\s*', '' | ForEach-Object { $_.Trim() }
+    Write-Host ("  {0} -> {1}" -f "NoExcuseLauncher.exe", ($deps -join ", "))
+    foreach ($d in $deps) {
+        if ($d -match "(?i)winpthread|libstdc|libgcc|msys-|cygwin|webview2") {
+            throw "Forbidden runtime dependency in NoExcuseLauncher.exe: $d"
         }
     }
     Write-Host "[AUDIT PASS] Zero MinGW/pthread/WebView2 runtime dependencies." -ForegroundColor Green
 }
 
-foreach ($binName in @("NoExcuseLauncher.exe", $setupExeName)) {
-    $exe = Get-Item "$root\dist\$binName"
-    $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-    Write-Host ("`nBUILD OK: {0} ({1} B, SHA-256: {2})" -f $exe.FullName, $exe.Length, $hash) -ForegroundColor Cyan
+foreach ($binName in @("NoExcuseLauncher.exe", $setupMsiName)) {
+    $f = Get-Item "$root\dist\$binName"
+    $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+    Write-Host ("`nBUILD OK: {0} ({1} B, SHA-256: {2})" -f $f.FullName, $f.Length, $hash) -ForegroundColor Cyan
 }

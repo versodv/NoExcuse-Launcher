@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="NoExcuse Launcher"
+    Language="1033"
+    Version="$(var.ProductVersion)"
+    Manufacturer="versodv"
+    UpgradeCode="7B4C9E2A-4D81-4F3B-9A1E-6C2F5E8D1A90">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perUser"
+      Platform="x64"
+      Description="NoExcuse Launcher - Unified Manager for NoExcuse-FG and NoExcuse-SR"
+      Comments="Built from public source via GitHub Actions CI (https://github.com/versodv/NoExcuse-Launcher)" />
+
+    <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="NoExcuseIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="NoExcuseIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/versodv/NoExcuse-Launcher" />
+    <Property Id="ARPNOREPAIR" Value="yes" />
+    <Property Id="ARPNOMODIFY" Value="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="LocalProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="NoExcuse Launcher" />
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B82E4C91-1E56-4D7A-9F3C-2A1D8E7B4C01" Win64="yes">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\versodv\NoExcuseLauncher"
+          Name="InstallDir"
+          Type="string"
+          Value="[INSTALLFOLDER]"
+          KeyPath="yes" />
+        <File
+          Id="NoExcuseLauncherExe"
+          Source="$(var.ExePath)"
+          Name="NoExcuseLauncher.exe" />
+        <File
+          Id="NoExcuseIconFile"
+          Source="$(var.IconPath)"
+          Name="noexcuse.ico" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="C93F5D02-2F67-4E8B-804D-3B2E9F8C5D02" Win64="yes">
+        <Shortcut
+          Id="ApplicationStartMenuShortcut"
+          Name="NoExcuse Launcher"
+          Description="Unified Manager for NoExcuse-FG and NoExcuse-SR"
+          Target="[INSTALLFOLDER]NoExcuseLauncher.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="NoExcuseIcon.ico" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\versodv\NoExcuseLauncher"
+          Name="StartMenuShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="D04A6E13-3078-4F9C-915E-4C3F0A9D6E03" Win64="yes">
+        <Shortcut
+          Id="ApplicationDesktopShortcut"
+          Name="NoExcuse Launcher"
+          Description="Unified Manager for NoExcuse-FG and NoExcuse-SR"
+          Target="[INSTALLFOLDER]NoExcuseLauncher.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="NoExcuseIcon.ico" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\versodv\NoExcuseLauncher"
+          Name="DesktopShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="ProductFeature" Title="NoExcuse Launcher" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+  </Product>
+</Wix>

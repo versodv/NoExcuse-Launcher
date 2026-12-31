@@ -592,7 +592,7 @@ async fn fetch_latest_release_web_fallback(
             ri.zip_url = format!("{dl_base}/{}", ri.zip_name);
         }
         "launcher" => {
-            ri.setup_name = format!("NoExcuseLauncher-Setup-{tag}.exe");
+            ri.setup_name = format!("NoExcuseLauncher-Setup-{tag}.msi");
             ri.setup_url = format!("{dl_base}/{}", ri.setup_name);
             ri.zip_name = format!("noexcuse-launcher-{tag}-portable.zip");
             ri.zip_url = format!("{dl_base}/{}", ri.zip_name);
@@ -750,6 +750,10 @@ pub async fn fetch_latest_release(
                 } else if fallback_zip.is_none() {
                     fallback_zip = Some((nm.to_string(), dl.to_string(), sz));
                 }
+            } else if nl.ends_with(".msi") {
+                ri.setup_name = nm.to_string();
+                ri.setup_url = dl.to_string();
+                ri.setup_size = sz;
             } else if nl.ends_with(".exe") && nl.contains("setup") && ri.setup_url.is_empty() {
                 ri.setup_name = nm.to_string();
                 ri.setup_url = dl.to_string();
@@ -1116,13 +1120,28 @@ pub fn launch_silent_self_update(setup_path: &Path) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+    let is_msi = setup_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("msi"))
+        .unwrap_or(false);
+
     let op: Vec<u16> = "open\0".encode_utf16().collect();
-    let file: Vec<u16> = setup_path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let params: Vec<u16> = "/S\0".encode_utf16().collect();
+    let (file, params): (Vec<u16>, Vec<u16>) = if is_msi {
+        let f = "msiexec.exe\0".encode_utf16().collect();
+        let p = format!("/i \"{}\" /qb\0", setup_path.display())
+            .encode_utf16()
+            .collect();
+        (f, p)
+    } else {
+        let f = setup_path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let p = "/S\0".encode_utf16().collect();
+        (f, p)
+    };
     let dir: Vec<u16> = setup_path
         .parent()
         .map(|p| p.to_string_lossy().to_string())

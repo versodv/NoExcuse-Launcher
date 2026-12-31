@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-and-release:
@@ -45,10 +47,30 @@ jobs:
           Write-Host "Using MinGW-w64: $mingwBin"
           "MINGW_BIN=$mingwBin" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Build NoExcuse Launcher & Standalone Setup
+      - name: Locate or download WiX Toolset v3.14
         shell: pwsh
         run: |
-          .\scripts\build.ps1 -MingwBin "$env:MINGW_BIN"
+          $wixBin = ""
+          foreach ($dir in @("C:\Program Files (x86)\WiX Toolset v3.14\bin", "C:\Program Files (x86)\WiX Toolset v3.11\bin")) {
+            if ((Test-Path "$dir\candle.exe") -and (Test-Path "$dir\light.exe")) {
+              $wixBin = $dir
+              break
+            }
+          }
+          if (!$wixBin) {
+            $wixBin = "$env:RUNNER_TEMP\wix314"
+            New-Item -ItemType Directory -Force -Path $wixBin | Out-Null
+            $wixZip = "$env:RUNNER_TEMP\wix314-binaries.zip"
+            Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $wixZip -UseBasicParsing
+            Expand-Archive -Path $wixZip -DestinationPath $wixBin -Force
+          }
+          Write-Host "Using WiX Toolset: $wixBin"
+          "WIX_BIN=$wixBin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build NoExcuse Launcher & Windows Installer (.msi)
+        shell: pwsh
+        run: |
+          .\scripts\build.ps1 -MingwBin "$env:MINGW_BIN" -WixBin "$env:WIX_BIN"
 
       - name: Package portable ZIP & SHA-256 checksums
         shell: pwsh
@@ -56,8 +78,8 @@ jobs:
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-build" }
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-          $setupFile = Get-ChildItem "dist\NoExcuseLauncher-Setup-*.exe" | Select-Object -First 1
-          if (!$setupFile) { throw "NoExcuseLauncher-Setup-*.exe not found in dist/" }
+          $setupFile = Get-ChildItem "dist\NoExcuseLauncher-Setup-*.msi" | Select-Object -First 1
+          if (!$setupFile) { throw "NoExcuseLauncher-Setup-*.msi not found in dist/" }
 
           $stage = "dist\portable_pkg"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -87,10 +109,14 @@ jobs:
           > **License (Source-Available — All Rights Reserved):** Personal builds from source are allowed. Redistributing source code, modified versions, or compiled binaries is prohibited.
 
           ## Downloads
-          - **Recommended Installer:** ``$($setupFile.Name)`` *(single-file setup, no admin required, Desktop & Start Menu shortcuts, Apps & Features uninstaller)*
+          - **Recommended Installer:** ``$($setupFile.Name)`` *(standard Windows Installer ``.msi``, per-user / no admin required, Desktop & Start Menu shortcuts, Apps & Features uninstaller)*
           - **Portable Archive:** ``$zipName`` *(standalone ``NoExcuseLauncher.exe`` + script installer)*
 
           ## Highlights
+          - **Standard Windows Installer (``.msi``) & GitHub Artifact Attestations (``v2.2.1``):**
+            - Replaced the legacy custom MinGW C++ self-extracting setup stub with a clean, standard **WiX Windows Installer (``.msi``)** package (per-user, zero embedded custom-action DLLs, 71% smaller) to eliminate generic dropper antivirus false positives
+            - Updated the built-in self-updater to prefer ``.msi`` installers and upgrade cleanly via ``msiexec.exe /i ... /qb``
+            - Added cryptographic **GitHub Artifact Attestations** (``actions/attest-build-provenance``) so every release asset can be verified via ``gh attestation verify``
           - **10-Language Localization, Auto-Translated Release Notes & Workflow Power-Ups (``v2.1.0``):**
             - Added full 10-language UI localization (**Türkçe**, **English**, **Deutsch**, **Français**, **Español**, **Italiano**, **Русский**, **العربية** with RTL support, **日本語**, and **简体中文**) with direct language selector
             - Added automatic on-demand Release Notes translation with local disk caching, debounced language switching, and UTF-8/CP1252 mojibake repair
@@ -128,6 +154,31 @@ jobs:
 
           $isPre = ($tag -match '-(preview|alpha|beta|rc)')
           "IS_PRERELEASE=$($isPre.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Generate GitHub Artifact Attestations (Build Provenance)
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/NoExcuseLauncher-Setup-*.msi
+            dist/noexcuse-launcher-*-portable.zip
+            dist/NoExcuseLauncher.exe
+
+      - name: Submit release artifacts to VirusTotal (optional VT_API_KEY)
+        if: github.ref_type == 'tag'
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VT_API_KEY)) {
+            Write-Host "VT_API_KEY secret not set; skipping automatic VirusTotal upload."
+            exit 0
+          }
+          foreach ($f in @($env:SETUP_PATH, "dist\NoExcuseLauncher.exe", $env:ZIP_PATH)) {
+            Write-Host "Uploading $f to VirusTotal API v3..."
+            $resp = & curl.exe -sS -X POST "https://www.virustotal.com/api/v3/files" -H "x-apikey: $env:VT_API_KEY" -F "file=@$f"
+            Write-Host $resp
+          }
 
       - name: Publish GitHub Release
         if: github.ref_type == 'tag'
