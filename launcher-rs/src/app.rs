@@ -52,8 +52,22 @@ fn open_external_url(url: &str) {
 
 #[cfg(not(windows))]
 fn open_external_url(url: &str) {
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = crate::linux::desktop::open(url);
 }
+
+fn open_folder(dir: impl AsRef<std::ffi::OsStr>) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+    #[cfg(not(windows))]
+    let _ = crate::linux::desktop::open(dir);
+}
+
+/// Whether the launcher draws its own window buttons and resize borders. On Linux the window
+/// manager does: Wayland gives applications no other way to be resized with iced 0.13.
+pub const OWN_FRAME: bool = cfg!(windows);
+
+/// Space the window buttons take up at the right end of the top bar.
+const TOPBAR_RIGHT: f32 = if OWN_FRAME { 144.0 } else { 22.0 };
 
 fn search_input_id() -> text_input::Id {
     text_input::Id::new("library_search_input")
@@ -275,6 +289,8 @@ pub enum Message {
     CloseGameDrawer,
     LaunchGame(String),
     OpenGameFolder(String),
+    #[cfg(not(windows))]
+    CopyLaunchOptions(String),
     ToggleGameFavorite(String),
     ToggleGameHidden(String),
     ToggleAntiCheatConfirm(String, bool),
@@ -962,6 +978,51 @@ impl LauncherApp {
         }
     }
 
+    #[cfg(windows)]
+    pub fn show_window(&mut self) -> Task<Message> {
+        self.with_window_id(|id| {
+            window::change_mode(id, window::Mode::Windowed)
+                .chain(window::minimize(id, false))
+                .chain(window::gain_focus(id))
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub fn show_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.main_window_id {
+            // Wayland lets only the user raise a window; the request marks it in the task bar.
+            return window::minimize(id, false)
+                .chain(window::gain_focus(id))
+                .chain(window::request_user_attention(
+                    id,
+                    Some(window::UserAttention::Informational),
+                ));
+        }
+        let (id, open) = window::open(crate::window_settings(&self.settings));
+        self.main_window_id = Some(id);
+        open.map(Message::WindowOpened)
+    }
+
+    /// Closes the window, keeping the launcher in the tray if the user wants that.
+    #[cfg(windows)]
+    fn close_window(&mut self) -> Task<Message> {
+        if self.settings.tray_behavior == TrayBehavior::CloseToTray {
+            self.with_window_id(|id| window::change_mode(id, window::Mode::Hidden))
+        } else {
+            iced::exit()
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn close_window(&mut self) -> Task<Message> {
+        let to_tray = self.settings.tray_behavior == TrayBehavior::CloseToTray
+            && crate::linux::desktop::tray_available();
+        match self.main_window_id.take() {
+            Some(id) if to_tray => window::close(id),
+            _ => iced::exit(),
+        }
+    }
+
     fn spawn_rescan(&mut self) -> Task<Message> {
         self.scanning = true;
         let custom_folders = self.settings.custom_folders.clone();
@@ -1173,20 +1234,10 @@ impl LauncherApp {
                 window::change_mode(id, window::Mode::Windowed)
                     .chain(window::toggle_maximize(id))
             }),
-            Message::CloseOrTrayWindow => {
-                if self.settings.tray_behavior == TrayBehavior::CloseToTray {
-                    self.with_window_id(|id| window::change_mode(id, window::Mode::Hidden))
-                } else {
-                    iced::exit()
-                }
-            }
+            Message::CloseOrTrayWindow => self.close_window(),
             Message::WindowCloseRequested(id) => {
                 self.main_window_id = Some(id);
-                if self.settings.tray_behavior == TrayBehavior::CloseToTray {
-                    window::change_mode(id, window::Mode::Hidden)
-                } else {
-                    iced::exit()
-                }
+                self.close_window()
             }
             Message::WindowResized(id, size) => {
                 self.main_window_id = Some(id);
@@ -1204,18 +1255,10 @@ impl LauncherApp {
                 Task::none()
             }
             Message::TrayEvent(cmd) => match cmd {
-                TrayCommand::Open => self.with_window_id(|id| {
-                    window::change_mode(id, window::Mode::Windowed)
-                        .chain(window::minimize(id, false))
-                        .chain(window::gain_focus(id))
-                }),
+                TrayCommand::Open => self.show_window(),
                 TrayCommand::CheckUpdates => {
                     self.tab = NavTab::Updates;
-                    let show = self.with_window_id(|id| {
-                        window::change_mode(id, window::Mode::Windowed)
-                            .chain(window::minimize(id, false))
-                            .chain(window::gain_focus(id))
-                    });
+                    let show = self.show_window();
                     let check = self.update(Message::CheckUpdates);
                     Task::batch([show, check])
                 }
@@ -1280,6 +1323,22 @@ impl LauncherApp {
                     }
                 }
                 self.games = games;
+
+                #[cfg(not(windows))]
+                {
+                    let modded: Vec<PathBuf> = self
+                        .games
+                        .iter()
+                        .filter(|g| g.fg_installed || g.sr_installed || g.opti_fg_installed || g.opti_sr_installed)
+                        .map(|g| PathBuf::from(&g.dll_dir))
+                        .collect();
+                    let sync_file = self.paths.theme_sync_path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        for dir in modded {
+                            crate::linux::games::share_theme_sync(&dir, &sync_file);
+                        }
+                    });
+                }
 
                 // Refresh open drawer configs if a game is currently open
                 if let Some(ref sel_id) = self.selected_game_id {
@@ -1814,6 +1873,7 @@ impl LauncherApp {
                 }
                 Task::none()
             }
+            #[cfg(windows)]
             Message::LaunchGame(id) => {
                 if let Some(g) = self.games.iter().find(|x| x.id == id) {
                     let custom_exe = self.settings.game_override_str(&id, "customExe");
@@ -1875,11 +1935,42 @@ impl LauncherApp {
                 }
                 Task::none()
             }
+            #[cfg(not(windows))]
+            Message::LaunchGame(id) => {
+                if let Some(g) = self.games.iter().find(|x| x.id == id) {
+                    let custom_exe = self.settings.game_override_str(&id, "customExe");
+                    let args = self
+                        .settings
+                        .game_override_str(&id, "launchArgs")
+                        .map(|a| split_launch_args(&a))
+                        .unwrap_or_default();
+                    let restricted = custom_exe
+                        .as_ref()
+                        .is_some_and(|e| scanner::is_excluded_path(Path::new(e)));
+                    let result = if restricted {
+                        Err("Access to this path is restricted.".to_string())
+                    } else {
+                        crate::linux::launch::launch(g, custom_exe.as_deref(), &args)
+                    };
+                    if let Err(e) = &result {
+                        crate::config::append_log(
+                            &self.paths.log_path,
+                            &format!("[ERROR] Launching {}: {e}", g.name),
+                        );
+                    }
+                    self.drawer_status_msg = result.err().map(|e| (false, e));
+                }
+                Task::none()
+            }
+            #[cfg(not(windows))]
+            Message::CopyLaunchOptions(options) => {
+                let copied = i18n::t(self.settings.language).launch_opts_copied;
+                self.drawer_status_msg = Some((true, copied.into()));
+                iced::clipboard::write(options)
+            }
             Message::OpenGameFolder(id) => {
                 if let Some(g) = self.games.iter().find(|x| x.id == id) {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(&g.dll_dir)
-                        .spawn();
+                    open_folder(&g.dll_dir);
                 }
                 Task::none()
             }
@@ -3306,14 +3397,14 @@ impl LauncherApp {
                     self.system_status_msg = Some((
                         true,
                         if enable {
-                            "Windows startup enabled.".into()
+                            "Startup at sign-in enabled.".into()
                         } else {
-                            "Windows startup disabled.".into()
+                            "Startup at sign-in disabled.".into()
                         },
                     ));
                 } else {
                     self.system_status_msg =
-                        Some((false, "Failed to update Windows startup registry key.".into()));
+                        Some((false, "Failed to update the startup setting.".into()));
                 }
                 Task::none()
             }
@@ -3456,9 +3547,7 @@ impl LauncherApp {
                 Task::none()
             }
             Message::OpenDataFolder => {
-                let _ = std::process::Command::new("explorer.exe")
-                    .arg(&self.paths.data_dir)
-                    .spawn();
+                open_folder(&self.paths.data_dir);
                 Task::none()
             }
             Message::OpenSupportUrl => {
@@ -3906,17 +3995,21 @@ impl LauncherApp {
             .height(Length::Fill)
             .content_fit(ContentFit::Fill);
 
-        let base_window = stack![
-            ambient_bg,
-            base_col,
-            column![top_resize, vertical_space(), bottom_resize]
-                .width(Length::Fill)
-                .height(Length::Fill),
-            row![left_resize, horizontal_space(), right_resize]
-                .width(Length::Fill)
-                .height(Length::Fill),
-            make_win_controls(),
-        ];
+        let mut base_window = stack![ambient_bg, base_col];
+        if OWN_FRAME {
+            base_window = base_window
+                .push(
+                    column![top_resize, vertical_space(), bottom_resize]
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .push(
+                    row![left_resize, horizontal_space(), right_resize]
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .push(make_win_controls());
+        }
 
         // True iced top-level Overlay pass for the animated slide-over Game Detail Drawer:
         // renders strictly AFTER all scrollables/buttons in base_window (ZERO bleed-through!)
@@ -3925,11 +4018,12 @@ impl LauncherApp {
                 .as_ref()
                 .and_then(|sel_id| self.games.iter().find(|g| &g.id == sel_id))
                 .map(|game| {
-                    stack![
-                        ui::game_drawer::view_game_drawer(self, game, rt, s, self.drawer_anim),
-                        make_win_controls(),
-                    ]
-                    .into()
+                    let mut drawer =
+                        stack![ui::game_drawer::view_game_drawer(self, game, rt, s, self.drawer_anim)];
+                    if OWN_FRAME {
+                        drawer = drawer.push(make_win_controls());
+                    }
+                    drawer.into()
                 })
         } else {
             None
@@ -4174,7 +4268,7 @@ impl LauncherApp {
                 )
                 .padding(iced::Padding {
                     top: 10.0,
-                    right: 144.0,
+                    right: TOPBAR_RIGHT,
                     bottom: 0.0,
                     left: 22.0,
                 })
@@ -4211,7 +4305,7 @@ impl LauncherApp {
                 )
                 .padding(iced::Padding {
                     top: 10.0,
-                    right: 144.0,
+                    right: TOPBAR_RIGHT,
                     bottom: 4.0,
                     left: 22.0,
                 })
@@ -4806,11 +4900,6 @@ fn open_uri_shell(uri: &str) -> bool {
         ) as isize
     };
     res > 32
-}
-
-#[cfg(not(windows))]
-fn open_uri_shell(_uri: &str) -> bool {
-    false
 }
 
 fn split_launch_args(input: &str) -> Vec<String> {

@@ -12,7 +12,35 @@ permissions:
   attestations: write
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04 # the AppImage runs on systems with this or a newer glibc
+    permissions:
+      contents: read
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl g++ git squashfs-tools
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build AppImage
+        run: scripts/build_linux.sh
+
+      - name: Hand over to the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 1
+
   build-and-release:
+    needs: linux
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -72,6 +100,12 @@ jobs:
         run: |
           .\scripts\build.ps1 -MingwBin "$env:MINGW_BIN" -WixBin "$env:WIX_BIN"
 
+      - name: Fetch the Linux AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+
       - name: Package portable ZIP & SHA-256 checksums
         shell: pwsh
         run: |
@@ -80,6 +114,8 @@ jobs:
 
           $setupFile = Get-ChildItem "dist\NoExcuseLauncher-Setup-*.msi" | Select-Object -First 1
           if (!$setupFile) { throw "NoExcuseLauncher-Setup-*.msi not found in dist/" }
+          $appImage = Get-ChildItem "dist\NoExcuseLauncher-*.AppImage" | Select-Object -First 1
+          if (!$appImage) { throw "NoExcuseLauncher-*.AppImage not found in dist/" }
 
           $stage = "dist\portable_pkg"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -94,10 +130,12 @@ jobs:
           $setupHash = (Get-FileHash $setupFile.FullName -Algorithm SHA256).Hash.ToLower()
           $exeHash   = (Get-FileHash "dist\NoExcuseLauncher.exe" -Algorithm SHA256).Hash.ToLower()
           $zipHash   = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $appHash   = (Get-FileHash $appImage.FullName -Algorithm SHA256).Hash.ToLower()
 
           Set-Content "dist\SHA256SUMS.txt" (
             "$setupHash  $($setupFile.Name)`r`n" +
             "$zipHash  $zipName`r`n" +
+            "$appHash  $($appImage.Name)`r`n" +
             "$exeHash  NoExcuseLauncher.exe"
           )
 
@@ -111,6 +149,7 @@ jobs:
           ## Downloads
           - **Recommended Installer:** ``$($setupFile.Name)`` *(standard Windows Installer ``.msi``, per-user / no admin required, Desktop & Start Menu shortcuts, Apps & Features uninstaller)*
           - **Portable Archive:** ``$zipName`` *(standalone ``NoExcuseLauncher.exe`` + script installer)*
+          - **Linux:** ``$($appImage.Name)`` *(single file for all distributions, make it executable and start it)*
 
           ## Highlights
           - **Standard Windows Installer (``.msi``) & GitHub Artifact Attestations (``v2.2.1``):**
@@ -144,6 +183,7 @@ jobs:
           ``````text
           $setupHash  $($setupFile.Name)
           $zipHash  $zipName
+          $appHash  $($appImage.Name)
           $exeHash  NoExcuseLauncher.exe
           ``````
           "@
@@ -151,6 +191,7 @@ jobs:
 
           "SETUP_PATH=$($setupFile.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "APPIMAGE_PATH=$($appImage.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
           $isPre = ($tag -match '-(preview|alpha|beta|rc)')
           "IS_PRERELEASE=$($isPre.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -162,6 +203,7 @@ jobs:
           subject-path: |
             dist/NoExcuseLauncher-Setup-*.msi
             dist/noexcuse-launcher-*-portable.zip
+            dist/NoExcuseLauncher-*.AppImage
             dist/NoExcuseLauncher.exe
 
       - name: Submit release artifacts to VirusTotal (optional VT_API_KEY)
@@ -190,7 +232,7 @@ jobs:
           gh release delete "$env:RELEASE_TAG" --yes 2>$null
           $ErrorActionPreference = "Stop"
           if ($env:IS_PRERELEASE -eq "true") {
-            gh release create "$env:RELEASE_TAG" "$env:SETUP_PATH" "$env:ZIP_PATH" "dist\NoExcuseLauncher.exe" "dist\SHA256SUMS.txt" --title "NoExcuse Launcher $env:RELEASE_TAG (Preview)" --notes-file "dist\RELEASE_NOTES.md" --prerelease
+            gh release create "$env:RELEASE_TAG" "$env:SETUP_PATH" "$env:ZIP_PATH" "$env:APPIMAGE_PATH" "dist\NoExcuseLauncher.exe" "dist\SHA256SUMS.txt" --title "NoExcuse Launcher $env:RELEASE_TAG (Preview)" --notes-file "dist\RELEASE_NOTES.md" --prerelease
           } else {
-            gh release create "$env:RELEASE_TAG" "$env:SETUP_PATH" "$env:ZIP_PATH" "dist\NoExcuseLauncher.exe" "dist\SHA256SUMS.txt" --title "NoExcuse Launcher $env:RELEASE_TAG" --notes-file "dist\RELEASE_NOTES.md" --latest
+            gh release create "$env:RELEASE_TAG" "$env:SETUP_PATH" "$env:ZIP_PATH" "$env:APPIMAGE_PATH" "dist\NoExcuseLauncher.exe" "dist\SHA256SUMS.txt" --title "NoExcuse Launcher $env:RELEASE_TAG" --notes-file "dist\RELEASE_NOTES.md" --latest
           }

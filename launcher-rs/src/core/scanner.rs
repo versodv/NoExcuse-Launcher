@@ -15,6 +15,7 @@ pub struct DllDirCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(Default))]
 pub struct GameEntry {
     pub id: String,
     pub name: String,
@@ -219,7 +220,11 @@ pub fn is_excluded_path(path: &Path) -> bool {
     for comp in path.components() {
         if let Component::Normal(os) = comp {
             let s = os.to_string_lossy().to_ascii_lowercase();
-            if matches!(s.as_str(), "yedek" | "belgeler" | "$recycle.bin" | "system volume information") {
+            // Splitting on `\` keeps Windows-style paths (e.g. from an imported profile) guarded
+            // on Linux, where `Path` does not treat a backslash as a separator.
+            if s.split('\\').any(|part| {
+                matches!(part, "yedek" | "belgeler" | "$recycle.bin" | "system volume information")
+            }) {
                 return true;
             }
         }
@@ -227,12 +232,46 @@ pub fn is_excluded_path(path: &Path) -> bool {
     false
 }
 
-pub fn normalize_slashes(s: &str) -> String {
+fn normalize_windows_path(s: &str) -> String {
     let mut out = s.replace('/', "\\");
     while out.len() > 3 && out.ends_with('\\') {
         out.pop();
     }
     out
+}
+
+/// Canonical text form of a native path, used as the key for games and folders.
+#[cfg(windows)]
+pub fn normalize_slashes(s: &str) -> String {
+    normalize_windows_path(s)
+}
+
+/// Canonical text form of a native path, used as the key for games and folders.
+/// A backslash is an ordinary filename character here, so only trailing slashes go.
+#[cfg(not(windows))]
+pub fn normalize_slashes(s: &str) -> String {
+    match s.trim_end_matches('/') {
+        "" if !s.is_empty() => "/".to_string(),
+        trimmed => trimmed.to_string(),
+    }
+}
+
+/// `dir.join(name)`, but on Linux it returns the existing entry whose name matches
+/// ignoring ASCII case. Windows games ship `AMD_FidelityFX_DX12.dll` as often as the
+/// lowercase spelling, and Wine treats both as the same file.
+pub fn join_ci(dir: &Path, name: &str) -> PathBuf {
+    let exact = dir.join(name);
+    #[cfg(not(windows))]
+    if !exact.exists() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+                    return e.path();
+                }
+            }
+        }
+    }
+    exact
 }
 
 pub fn fnv1a64_hex(input: &str) -> String {
@@ -452,8 +491,10 @@ pub fn read_pe_version(path: &Path) -> PeVersionInfo {
 }
 
 #[cfg(not(windows))]
-pub fn read_pe_version(_path: &Path) -> PeVersionInfo {
-    PeVersionInfo::default()
+pub fn read_pe_version(path: &Path) -> PeVersionInfo {
+    crate::core::pe::PeFile::open(path)
+        .and_then(|mut pe| pe.version_info())
+        .unwrap_or_default()
 }
 
 pub fn is_noexcuse_fg_pe(vi: &PeVersionInfo) -> bool {
@@ -479,12 +520,12 @@ pub fn is_optiscaler_pe(vi: &PeVersionInfo) -> bool {
 
 fn detect_optiscaler_in_dir(dll_dir: &Path) -> (bool, String, String) {
     let exists = |p: &Path| !is_excluded_path(p) && p.is_file();
-    let opti_dir = dll_dir.join("OptiScaler");
-    let opti_custom_dir = opti_dir.join("custom");
+    let opti_dir = join_ci(dll_dir, "OptiScaler");
+    let opti_custom_dir = join_ci(&opti_dir, "custom");
     let has_opti_dir = !is_excluded_path(&opti_dir) && opti_dir.is_dir();
     let has_opti_custom = !is_excluded_path(&opti_custom_dir) && opti_custom_dir.is_dir();
-    let has_opti_ini = exists(&dll_dir.join("OptiScaler.ini"));
-    let has_unrenamed_dll = exists(&dll_dir.join("OptiScaler.dll"));
+    let has_opti_ini = exists(&join_ci(dll_dir, "OptiScaler.ini"));
+    let has_unrenamed_dll = exists(&join_ci(dll_dir, "OptiScaler.dll"));
 
     let mut proxy_dll = String::new();
     for cand in [
@@ -497,7 +538,7 @@ fn detect_optiscaler_in_dir(dll_dir: &Path) -> (bool, String, String) {
         "winhttp.dll",
         "OptiScaler.asi",
     ] {
-        let cp = dll_dir.join(cand);
+        let cp = join_ci(dll_dir, cand);
         if exists(&cp) {
             if cand.eq_ignore_ascii_case("OptiScaler.asi") {
                 proxy_dll = cand.to_string();
@@ -1192,21 +1233,21 @@ pub fn inspect_game(
     dll_dir_ambiguous: bool,
     is_manual: bool,
 ) -> GameEntry {
-    let p_fg = dll_dir.join("amd_fidelityfx_framegeneration_dx12.dll");
-    let p_fg_old = dll_dir.join("amd_fidelityfx_framegeneration_dx12.dll.old");
-    let p_fg_orig = dll_dir.join("amd_fidelityfx_framegeneration_dx12_orig.dll");
-    let p_fg_bak = dll_dir.join("amd_fidelityfx_framegeneration_dx12.dll.bak");
-    let p_sr = dll_dir.join("amd_fidelityfx_upscaler_dx12.dll");
-    let p_sr_old = dll_dir.join("amd_fidelityfx_upscaler_dx12.dll.old");
-    let p_sr_orig = dll_dir.join("amd_fidelityfx_upscaler_dx12_orig.dll");
-    let p_sr_bak = dll_dir.join("amd_fidelityfx_upscaler_dx12.dll.bak");
-    let p_mo = dll_dir.join("amd_fidelityfx_dx12.dll");
-    let p_mo_old = dll_dir.join("amd_fidelityfx_dx12.dll.old");
-    let p_mo_orig = dll_dir.join("amd_fidelityfx_dx12_orig.dll");
-    let p_mo_bak = dll_dir.join("amd_fidelityfx_dx12.dll.bak");
-    let p_ld = dll_dir.join("amd_fidelityfx_loader_dx12.dll");
-    let p_dlssg_1 = dll_dir.join("nvngx_dlssg.dll");
-    let p_dlssg_2 = dll_dir.join("sl.dlss_g.dll");
+    let p_fg = join_ci(dll_dir, "amd_fidelityfx_framegeneration_dx12.dll");
+    let p_fg_old = join_ci(dll_dir, "amd_fidelityfx_framegeneration_dx12.dll.old");
+    let p_fg_orig = join_ci(dll_dir, "amd_fidelityfx_framegeneration_dx12_orig.dll");
+    let p_fg_bak = join_ci(dll_dir, "amd_fidelityfx_framegeneration_dx12.dll.bak");
+    let p_sr = join_ci(dll_dir, "amd_fidelityfx_upscaler_dx12.dll");
+    let p_sr_old = join_ci(dll_dir, "amd_fidelityfx_upscaler_dx12.dll.old");
+    let p_sr_orig = join_ci(dll_dir, "amd_fidelityfx_upscaler_dx12_orig.dll");
+    let p_sr_bak = join_ci(dll_dir, "amd_fidelityfx_upscaler_dx12.dll.bak");
+    let p_mo = join_ci(dll_dir, "amd_fidelityfx_dx12.dll");
+    let p_mo_old = join_ci(dll_dir, "amd_fidelityfx_dx12.dll.old");
+    let p_mo_orig = join_ci(dll_dir, "amd_fidelityfx_dx12_orig.dll");
+    let p_mo_bak = join_ci(dll_dir, "amd_fidelityfx_dx12.dll.bak");
+    let p_ld = join_ci(dll_dir, "amd_fidelityfx_loader_dx12.dll");
+    let p_dlssg_1 = join_ci(dll_dir, "nvngx_dlssg.dll");
+    let p_dlssg_2 = join_ci(dll_dir, "sl.dlss_g.dll");
 
     let exists = |p: &Path| !is_excluded_path(p) && p.is_file();
 
@@ -1247,8 +1288,8 @@ pub fn inspect_game(
             }
         }
     }
-    let opti_dir = opti_base_dir.join("OptiScaler");
-    let opti_custom_dir = opti_dir.join("custom");
+    let opti_dir = join_ci(&opti_base_dir, "OptiScaler");
+    let opti_custom_dir = join_ci(&opti_dir, "custom");
     let optiscaler_managed = has_optiscaler
         && exists(&opti_dir.join(".noexcuse_optiscaler_manifest.json"));
 
@@ -1342,7 +1383,7 @@ pub fn inspect_game(
     }
     if !fg_installed {
         for zn in ["version.dll", "dxgi.dll", "d3d12.dll"] {
-            let zp = dll_dir.join(zn);
+            let zp = join_ci(dll_dir, zn);
             if exists(&zp) {
                 let vi = read_pe_version(&zp);
                 if is_noexcuse_fg(&vi) {
@@ -1655,9 +1696,14 @@ fn get_scannable_drives() -> Vec<(PathBuf, bool)> {
     drives
 }
 
+/// Linux has no drive letters; see [`crate::linux::games::scan_volumes`]. Reported as removable
+/// so that only known library folders are scanned, never the root of the home directory.
 #[cfg(not(windows))]
 fn get_scannable_drives() -> Vec<(PathBuf, bool)> {
-    Vec::new()
+    crate::linux::games::scan_volumes()
+        .into_iter()
+        .map(|p| (p, false))
+        .collect()
 }
 
 #[cfg(windows)]
@@ -1701,7 +1747,7 @@ fn read_reg_string(
     None
 }
 
-fn extract_vdf_values(text: &str, key: &str) -> Vec<String> {
+pub fn extract_vdf_values(text: &str, key: &str) -> Vec<String> {
     let mut results = Vec::new();
     let key_pat = format!("\"{}\"", key.to_ascii_lowercase());
     for line in text.lines() {
@@ -1751,9 +1797,14 @@ pub fn get_steam_libraries() -> Vec<PathBuf> {
         }
     }
 
+    #[cfg(not(windows))]
+    for root in crate::linux::games::steam_roots() {
+        add_cand(root);
+    }
+
     for (drive, _) in get_scannable_drives() {
-        add_cand(drive.join("Program Files (x86)\\Steam"));
-        add_cand(drive.join("Program Files\\Steam"));
+        add_cand(drive.join("Program Files (x86)").join("Steam"));
+        add_cand(drive.join("Program Files").join("Steam"));
         add_cand(drive.join("Steam"));
         add_cand(drive.join("SteamLibrary"));
     }
@@ -1767,6 +1818,10 @@ pub fn get_steam_libraries() -> Vec<PathBuf> {
         if !p.join("steamapps").is_dir() {
             return;
         }
+        // Steam's own folders are symlinked (~/.steam/steam, ~/.steam/root), so the same library
+        // is reachable under several names.
+        #[cfg(not(windows))]
+        let p = fs::canonicalize(&p).unwrap_or(p);
         let norm = normalize_slashes(&p.to_string_lossy());
         let k = norm.to_ascii_lowercase();
         if seen.insert(k) {
@@ -1776,8 +1831,8 @@ pub fn get_steam_libraries() -> Vec<PathBuf> {
 
     for cand in candidates {
         add_lib(cand.clone());
-        for rel in ["steamapps\\libraryfolders.vdf", "config\\libraryfolders.vdf"] {
-            if let Ok(vdf) = fs::read_to_string(cand.join(rel)) {
+        for sub in ["steamapps", "config"] {
+            if let Ok(vdf) = fs::read_to_string(cand.join(sub).join("libraryfolders.vdf")) {
                 for p in extract_vdf_values(&vdf, "path") {
                     add_lib(PathBuf::from(p));
                 }
@@ -1895,7 +1950,11 @@ pub fn count_games_in_custom_folder(folder: &Path) -> usize {
     count
 }
 
-fn discover_battlenet_games(program_data: &Path) -> Vec<(String, PathBuf)> {
+/// `resolve` turns a path from Battle.net's database into one that exists on this machine.
+fn discover_battlenet_games(
+    program_data: &Path,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
     let db = program_data.join("Battle.net").join("Agent").join("product.db");
     let Ok(bytes) = fs::read(&db) else {
@@ -1919,13 +1978,16 @@ fn discover_battlenet_games(program_data: &Path) -> Vec<(String, PathBuf)> {
                 end += 1;
             }
             if let Ok(raw) = std::str::from_utf8(&bytes[start..end]) {
-                let norm = normalize_slashes(raw.trim());
+                let norm = normalize_windows_path(raw.trim());
                 let lower = norm.to_ascii_lowercase();
                 if !lower.contains("battle.net")
                     && !lower.contains("\\agent")
                     && seen.insert(lower)
                 {
-                    let p = PathBuf::from(&norm);
+                    let Some(p) = resolve(&norm) else {
+                        i = end;
+                        continue;
+                    };
                     if !is_excluded_path(&p) && p.is_dir() {
                         let leaf = p
                             .file_name()
@@ -1950,11 +2012,18 @@ fn discover_battlenet_games(program_data: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn discover_heroic_games() -> Vec<(String, PathBuf)> {
+    #[cfg(windows)]
+    let config_dirs = dirs::config_dir().map(|d| d.join("heroic"));
+    #[cfg(not(windows))]
+    let config_dirs = crate::linux::games::heroic_config_dirs();
+    config_dirs
+        .into_iter()
+        .flat_map(|d| discover_heroic_games_in(&d))
+        .collect()
+}
+
+fn discover_heroic_games_in(heroic: &Path) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
-    let Some(roaming) = dirs::config_dir() else {
-        return found;
-    };
-    let heroic = roaming.join("heroic");
     if !heroic.is_dir() {
         return found;
     }
@@ -1988,11 +2057,11 @@ fn discover_heroic_games() -> Vec<(String, PathBuf)> {
     }
 
     // GOG & Nile (Amazon via Heroic): { installed: [ { install_path, appName, title? } ] }
-    for rel in [
-        "gog_store\\installed.json",
-        "nile_config\\nile\\installed.json",
+    for store in [
+        heroic.join("gog_store"),
+        heroic.join("nile_config").join("nile"),
     ] {
-        if let Ok(raw) = fs::read_to_string(heroic.join(rel)) {
+        if let Ok(raw) = fs::read_to_string(store.join("installed.json")) {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let arr = val
                     .get("installed")
@@ -2396,8 +2465,26 @@ pub fn scan_all_games(
     }
 
     // 3b. Battle.net, Heroic Games Launcher, and Playnite installed libraries
-    for (title, path) in discover_battlenet_games(&program_data) {
+    for (title, path) in discover_battlenet_games(&program_data, |p| Some(PathBuf::from(p))) {
         try_add_game(title, "Battle.net", &path, String::new(), false);
+    }
+    // The same launchers running inside Wine prefixes, plus Lutris.
+    #[cfg(not(windows))]
+    {
+        use crate::linux::games;
+        for (title, path) in games::discover_epic_games() {
+            try_add_game(title, "Epic", &path, String::new(), false);
+        }
+        for (prefix, data) in games::program_data_dirs() {
+            for (title, path) in
+                discover_battlenet_games(&data, |p| games::windows_path_to_host(&prefix, p))
+            {
+                try_add_game(title, "Battle.net", &path, String::new(), false);
+            }
+        }
+        for (title, path) in games::discover_lutris_games() {
+            try_add_game(title, "Lutris", &path, String::new(), false);
+        }
     }
     for (title, path) in discover_heroic_games() {
         try_add_game(title, "Heroic", &path, String::new(), false);
@@ -2409,12 +2496,12 @@ pub fn scan_all_games(
     // 4. Common game roots across fixed & removable drives + %LOCALAPPDATA% runtimes
     let mut scan_roots: Vec<(PathBuf, &'static str)> = Vec::new();
     for lib in &steam_libs {
-        scan_roots.push((lib.join("steamapps\\common"), "Steam"));
+        scan_roots.push((lib.join("steamapps").join("common"), "Steam"));
     }
     if let Ok(up) = std::env::var("USERPROFILE") {
         let up_p = PathBuf::from(up);
         scan_roots.push((up_p.join("Epic Games"), "Epic"));
-        scan_roots.push((up_p.join("Amazon Games\\Library"), "Amazon"));
+        scan_roots.push((up_p.join("Amazon Games").join("Library"), "Amazon"));
     }
     if let Some(local_app) = dirs::data_local_dir() {
         try_add_game(
@@ -2452,6 +2539,8 @@ pub fn scan_all_games(
                     .trim_matches(|c: char| c == '\0' || c == ' ' || c == '\\' || c == '/')
                     .to_string();
                 if !rel.is_empty() {
+                    #[cfg(not(windows))]
+                    let rel = rel.replace('\\', "/"); // NTFS drive shared with Windows
                     let xbox_root = drive.join(rel);
                     if !is_excluded_path(&xbox_root) && xbox_root.is_dir() {
                         scan_roots.push((xbox_root, "Xbox"));
@@ -2466,18 +2555,25 @@ pub fn scan_all_games(
         scan_roots.push((drive.join("Epic Games"), "Epic"));
         scan_roots.push((drive.join("GOG Games"), "GOG"));
         scan_roots.push((drive.join("EA Games"), "EA"));
-        scan_roots.push((drive.join("Program Files\\EA Games"), "EA"));
+        scan_roots.push((drive.join("Program Files").join("EA Games"), "EA"));
+        // On Windows these are found through launcher manifests and the registry.
+        #[cfg(not(windows))]
+        {
+            scan_roots.push((drive.join("Program Files/Epic Games"), "Epic"));
+            scan_roots.push((drive.join("Program Files (x86)/GOG Galaxy/Games"), "GOG"));
+            scan_roots.push((drive.join("Program Files/Rockstar Games"), "Rockstar"));
+        }
         scan_roots.push((drive.join("Battle.net"), "Battle.net"));
-        scan_roots.push((drive.join("Program Files (x86)\\Battle.net"), "Battle.net"));
-        scan_roots.push((drive.join("Amazon Games\\Library"), "Amazon"));
+        scan_roots.push((drive.join("Program Files (x86)").join("Battle.net"), "Battle.net"));
+        scan_roots.push((drive.join("Amazon Games").join("Library"), "Amazon"));
         scan_roots.push((drive.join("Ubisoft"), "Ubisoft"));
         scan_roots.push((
-            drive.join("Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games"),
+            drive.join("Program Files (x86)").join("Ubisoft").join("Ubisoft Game Launcher").join("games"),
             "Ubisoft",
         ));
-        scan_roots.push((drive.join("Program Files (x86)\\DODI-Repacks"), "Local"));
+        scan_roots.push((drive.join("Program Files (x86)").join("DODI-Repacks"), "Local"));
         scan_roots.push((drive.join("DODI-Repacks"), "Local"));
-        scan_roots.push((drive.join("Program Files (x86)\\FitGirl Repacks"), "Local"));
+        scan_roots.push((drive.join("Program Files (x86)").join("FitGirl Repacks"), "Local"));
         scan_roots.push((drive.join("FitGirl Repacks"), "Local"));
 
         let d_letter = drive
@@ -2542,6 +2638,10 @@ pub fn scan_all_games(
                 }
             }
             if is_noisy_subdir(leaf) {
+                continue;
+            }
+            #[cfg(not(windows))]
+            if crate::linux::games::is_not_a_game_dir(&p) {
                 continue;
             }
             let Some(safe_p) = resolve_safe_subdir(&p, ft.is_symlink(), &mut visited_root_canon)

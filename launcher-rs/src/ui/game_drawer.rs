@@ -10,6 +10,75 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Vector};
 
+const OPTISCALER_SETUP: &str = if cfg!(windows) { "setup_windows.bat" } else { "setup_linux.sh" };
+
+/// What the user has to set up outside the launcher before the installed mods work under Proton.
+#[cfg(not(windows))]
+fn view_launch_options<'a>(
+    app: &'a LauncherApp,
+    game: &'a GameEntry,
+    rt: ResolvedTheme,
+    s: &'static Strings,
+) -> Option<Element<'a, Message>> {
+    let options = crate::linux::launch::launch_options(game, &app.gpu_info);
+    let needs_amd_proton = game.sr_installed || game.opti_sr_installed;
+    if options.is_none() && !needs_amd_proton {
+        return None;
+    }
+    let hint = |txt: &'static str| {
+        text(txt)
+            .size(11)
+            .color(rt.text_muted)
+            .wrapping(text::Wrapping::Word)
+    };
+    let mut title = row![
+        icons::terminal(rt.warning),
+        text(s.launch_opts_title).size(12).color(rt.warning),
+        horizontal_space(),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    let mut col = column![].spacing(6);
+    if let Some(options) = options {
+        title = title.push(ripple(
+            button(text(s.launch_opts_copy).size(11))
+                .padding([4, 10])
+                .style(move |_, st| rt.secondary_button(st))
+                .on_press(Message::CopyLaunchOptions(options.clone())),
+            8.0,
+            rt.preset.is_light,
+        ));
+        let for_steam = options.ends_with("%command%");
+        col = col
+            .push(title)
+            .push(text(options).size(11).color(rt.text_primary).wrapping(text::Wrapping::WordOrGlyph))
+            .push(hint(if for_steam { s.launch_opts_steam } else { s.launch_opts_other }));
+    } else {
+        col = col.push(title);
+    }
+    if crate::linux::launch::fp8_disables_sr(game, &app.gpu_info) {
+        col = col.push(hint(s.launch_opts_sr_fp8));
+    }
+    if needs_amd_proton {
+        col = col.push(hint(s.launch_opts_sr_proton));
+    }
+    Some(
+        container(col)
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color { a: 0.12, ..rt.warning })),
+                border: Border {
+                    color: Color { a: 0.45, ..rt.warning },
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+    )
+}
+
 /// Smoothly animated right slide-over Game Detail Drawer with dimmed backdrop.
 /// Appears when clicking any game card in the clean Library; closes on Esc or backdrop click.
 pub fn view_game_drawer<'a>(
@@ -471,9 +540,9 @@ pub fn view_game_drawer<'a>(
 
     if game.optiscaler_status == "v10_uninstalled" || game.optiscaler_status == "legacy_v09" {
         let warn_txt = if game.optiscaler_status == "v10_uninstalled" {
-            s.drawer_opti_uninstalled_warn
+            s.drawer_opti_uninstalled_warn.replace("setup_windows.bat", OPTISCALER_SETUP)
         } else {
-            s.drawer_opti_v09_warn
+            s.drawer_opti_v09_warn.to_string()
         };
         let warn_title = if game.optiscaler_status == "v10_uninstalled" {
             "OptiScaler Setup Incomplete (OptiScaler.dll)"
@@ -579,7 +648,11 @@ pub fn view_game_drawer<'a>(
         ]
         .spacing(6);
 
-        let root_prefix = format!("{}\\", game.root_dir.trim_end_matches('\\'));
+        let root_prefix = format!(
+            "{}{}",
+            game.root_dir.trim_end_matches(['\\', '/']),
+            std::path::MAIN_SEPARATOR
+        );
         for cand in &installable_cands {
             let is_selected = cand.path.eq_ignore_ascii_case(&game.dll_dir) && target_confirmed;
             let rel = if cand
@@ -937,9 +1010,11 @@ pub fn view_game_drawer<'a>(
         );
     }
 
-    if game.fg_installed || game.sr_installed || game.opti_fg_installed || game.opti_sr_installed {
-        let mut hint = s.drawer_hotkeys_hint.to_string();
-        if game.has_optiscaler {
+    let standalone = game.fg_installed || game.sr_installed;
+    if standalone || game.opti_fg_installed || game.opti_sr_installed {
+        // As OptiScaler plugins, the mods hide their own menu and add a tab to OptiScaler's.
+        let mut hint = if standalone { s.drawer_hotkeys_hint } else { s.drawer_hotkeys_hint_opti }.to_string();
+        if standalone && game.has_optiscaler {
             hint.push_str("  •  [Insert] OptiScaler");
         }
         mod_col = mod_col.push(
@@ -967,6 +1042,11 @@ pub fn view_game_drawer<'a>(
                 ..Default::default()
             }),
         );
+    }
+
+    #[cfg(not(windows))]
+    if let Some(card) = view_launch_options(app, game, rt, s) {
+        mod_col = mod_col.push(card);
     }
 
     let mod_card = container(mod_col)

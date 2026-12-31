@@ -340,7 +340,7 @@ pub fn create_support_bundle(
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    let win_ver = get_windows_version_string();
+    let os_ver = get_os_version_string();
     let mut report = String::new();
     report.push_str("NoExcuse Launcher Diagnostic Report\r\n");
     report.push_str(&format!(
@@ -348,7 +348,8 @@ pub fn create_support_bundle(
         env!("CARGO_PKG_VERSION")
     ));
     report.push_str(&format!("Generated: {}\r\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S")));
-    report.push_str(&format!("Windows: {win_ver}\r\n"));
+    let os_label = if cfg!(windows) { "Windows" } else { "Linux" };
+    report.push_str(&format!("{os_label}: {os_ver}\r\n"));
     report.push_str(&format!(
         "GPU: {} (0x{:04X}:0x{:04X}, RDNA4={})\r\n",
         gpu_info.name, gpu_info.vendor_id, gpu_info.device_id, gpu_info.is_rdna4
@@ -422,9 +423,9 @@ pub fn create_support_bundle(
             // OptiScaler host & custom plugin logs/configs
             add_file_to_zip(&mut zip, &ddir.join("OptiScaler.ini"), &format!("{prefix}/OptiScaler.ini"), opts);
             add_file_to_zip(&mut zip, &ddir.join("OptiScaler.log"), &format!("{prefix}/OptiScaler.log"), opts);
-            let opti_fg_ffx = ddir.join("OptiScaler\\custom\\NoExcuse-FG\\ffx_fg");
-            let opti_fg_dlssg = ddir.join("OptiScaler\\custom\\NoExcuse-FG\\dlssg");
-            let opti_sr_ffx = ddir.join("OptiScaler\\custom\\NoExcuse-SR\\ffx");
+            let opti_fg_ffx = ddir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("ffx_fg");
+            let opti_fg_dlssg = ddir.join("OptiScaler").join("custom").join("NoExcuse-FG").join("dlssg");
+            let opti_sr_ffx = ddir.join("OptiScaler").join("custom").join("NoExcuse-SR").join("ffx");
             add_file_to_zip(&mut zip, &opti_fg_ffx.join("rdna3_mlfg.ini"), &format!("{prefix}/opti_fg_ffx/rdna3_mlfg.ini"), opts);
             add_file_to_zip(&mut zip, &opti_fg_ffx.join("rdna_mlfg.log"), &format!("{prefix}/opti_fg_ffx/rdna_mlfg.log"), opts);
             add_file_to_zip(&mut zip, &opti_fg_dlssg.join("rdna3_mlfg.ini"), &format!("{prefix}/opti_fg_dlssg/rdna3_mlfg.ini"), opts);
@@ -469,6 +470,8 @@ pub fn create_support_bundle(
             .raw_arg(format!("/select,\"{}\"", zip_path.display()))
             .spawn();
     }
+    #[cfg(all(not(windows), not(test)))]
+    let _ = crate::linux::desktop::open(&diag_dir);
 
     Ok((zip_path, size))
 }
@@ -507,7 +510,7 @@ pub fn get_run_at_startup() -> bool {
 
 #[cfg(not(windows))]
 pub fn get_run_at_startup() -> bool {
-    false
+    crate::linux::desktop::autostart_enabled()
 }
 
 #[cfg(windows)]
@@ -579,12 +582,12 @@ pub fn set_run_at_startup(enable: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn set_run_at_startup(_enable: bool) -> bool {
-    false
+pub fn set_run_at_startup(enable: bool) -> bool {
+    crate::linux::desktop::set_autostart(enable)
 }
 
 #[cfg(windows)]
-pub fn get_windows_version_string() -> String {
+pub fn get_os_version_string() -> String {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -638,8 +641,8 @@ pub fn get_windows_version_string() -> String {
 }
 
 #[cfg(not(windows))]
-pub fn get_windows_version_string() -> String {
-    "Non-Windows".to_string()
+pub fn get_os_version_string() -> String {
+    crate::linux::desktop::os_description()
 }
 
 /// Copies a user-selected image to `covers/custom_<id>.<ext>` or `covers/custom_hero_<id>.<ext>`,

@@ -14,7 +14,6 @@ iced = { version = "0.13", features = ["tokio", "image", "svg", "canvas", "advan
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tray-icon = "0.19"
 image = { version = "0.25", default-features = false, features = ["ico", "png", "jpeg", "webp"] }
 dirs = "5"
 chrono = "0.4"
@@ -25,6 +24,7 @@ sevenz-rust = { version = "0.6", default-features = false }
 rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
 windows = { version = "0.52", features = ["Win32_Graphics_Dxgi"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
@@ -39,6 +39,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+ksni = { version = "0.4", features = ["blocking"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

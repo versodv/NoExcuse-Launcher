@@ -1,6 +1,12 @@
+#[cfg(windows)]
 use tokio::sync::mpsc;
+#[cfg(windows)]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+#[cfg(windows)]
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+#[cfg(not(windows))]
+pub use crate::linux::desktop::spawn_tray_thread;
 
 pub const APP_ICON_BYTES: &[u8] = include_bytes!("../../assets/noexcuse.ico");
 
@@ -23,6 +29,7 @@ pub fn decode_app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
 
 /// Spawns a dedicated Windows thread hosting the native System Tray icon and Win32 message pump.
 /// Returns a receiver that immediately yields `TrayCommand` on left-click or context menu selection.
+#[cfg(windows)]
 pub fn spawn_tray_thread() -> mpsc::UnboundedReceiver<TrayCommand> {
     let (tx, rx) = mpsc::unbounded_channel::<TrayCommand>();
 

@@ -100,6 +100,7 @@ impl Language {
             Language::Zh => "zh-CN",
         }
     }
+    #[cfg(any(windows, test))]
     pub fn from_win32_lang_id(lang_id: u16) -> Self {
         match lang_id & 0x03FF {
             0x1F => Language::Tr, // Turkish
@@ -116,6 +117,16 @@ impl Language {
         }
     }
 
+    /// Maps a POSIX locale such as `de_AT.UTF-8`.
+    #[cfg(any(not(windows), test))]
+    pub fn from_locale(locale: &str) -> Self {
+        let code = locale.split(['_', '.', '@', '-']).next().unwrap_or("");
+        Self::ALL
+            .into_iter()
+            .find(|l| l.code().eq_ignore_ascii_case(code))
+            .unwrap_or(Language::En)
+    }
+
     pub fn detect_system() -> Self {
         #[cfg(windows)]
         {
@@ -128,7 +139,12 @@ impl Language {
         }
         #[cfg(not(windows))]
         {
-            Language::En
+            // In the order POSIX gives them precedence.
+            ["LC_ALL", "LC_MESSAGES", "LANG"]
+                .iter()
+                .filter_map(|k| std::env::var(k).ok())
+                .find(|v| !v.is_empty())
+                .map_or(Language::En, |v| Self::from_locale(&v))
         }
     }
 }
@@ -195,6 +211,7 @@ impl WindowBounds {
     /// Guards against older builds that accidentally persisted maximized
     /// fullscreen dimensions (e.g. 2560x1392) into `w`/`h`.
     pub fn initial_size(&self) -> (f32, f32) {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let (mut w, mut h) = if self.valid {
             (self.w, self.h)
         } else {
@@ -322,7 +339,7 @@ impl Default for AppSettings {
             view_mode: ViewMode::Grid,
             corner_radius: default_radius(),
             surface_opacity: default_surface_opacity(),
-            language: Language::Tr,
+            language: Language::default(),
             auto_check_updates: true,
             auto_download_updates: false,
             include_prereleases: false,
@@ -775,5 +792,16 @@ mod tests {
         assert_eq!(Language::from_win32_lang_id(0x0804), Language::Zh); // zh-CN
         assert_eq!(Language::from_win32_lang_id(0x0415), Language::En); // pl-PL -> EN fallback
         assert_eq!(Language::from_win32_lang_id(0x0412), Language::En); // ko-KR -> EN fallback
+    }
+
+    #[test]
+    fn posix_locales_map_to_supported_languages() {
+        assert_eq!(Language::from_locale("tr_TR.UTF-8"), Language::Tr);
+        assert_eq!(Language::from_locale("de_AT@euro"), Language::De);
+        assert_eq!(Language::from_locale("zh_CN"), Language::Zh);
+        assert_eq!(Language::from_locale("ja"), Language::Ja);
+        assert_eq!(Language::from_locale("C.UTF-8"), Language::En);
+        assert_eq!(Language::from_locale("pl_PL.UTF-8"), Language::En);
+        assert_eq!(Language::from_locale(""), Language::En);
     }
 }

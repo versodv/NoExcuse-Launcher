@@ -1,6 +1,6 @@
 use crate::app::{LauncherApp, Message};
 use crate::core::scanner::compare_semver;
-use crate::core::updater::ReleaseInfo;
+use crate::core::updater::{self, ReleaseInfo};
 use crate::i18n::Strings;
 use crate::icons;
 use crate::theme::ResolvedTheme;
@@ -442,7 +442,12 @@ fn release_card<'a>(
                     )
                     .padding([6, 12])
                     .style(move |_, st| rt.primary_button(st))
-                    .on_press(Message::RunSelfUpdate),
+                    // Linux builds from source cannot update themselves.
+                    .on_press(if updater::can_self_update() {
+                        Message::RunSelfUpdate
+                    } else {
+                        Message::OpenGitHubReleases
+                    }),
                     8.0,
                     false,
                 ));
