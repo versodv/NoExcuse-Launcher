@@ -21,7 +21,9 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl g++ git squashfs-tools
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl g++ git patchelf squashfs-tools \
+            libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libwayland-cursor0
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -29,7 +31,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build AppImage
-        run: scripts/build_linux.sh
+        run: |
+          scripts/build_linux.sh
+          readelf -d build/linux/AppDir/usr/bin/noexcuse-launcher | grep -E 'RUNPATH|RPATH'
+          ls -la build/linux/AppDir/usr/lib/*.so*
 
       - name: Hand over to the release job
         uses: actions/upload-artifact@v4
@@ -39,8 +44,76 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build-and-release:
+  linux-smoke-test:
     needs: linux
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Install minimal Xvfb environment (without host libxkbcommon)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            xvfb xauth x11-utils libxcb1 libx11-6 libx11-xcb1 fonts-dejavu-core
+          for pkg in libxkbcommon0 libxkbcommon-x11-0 libxcursor1; do
+            if dpkg -s "$pkg" >/dev/null 2>&1; then
+              echo "ERROR: $pkg must not be pre-installed in the smoke-test container" >&2
+              exit 1
+            fi
+          done
+
+      - name: Fetch the Linux AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+
+      - name: Verify AppImage opens a window under Xvfb
+        run: |
+          set -euo pipefail
+          APPIMAGE=$(ls dist/NoExcuseLauncher-*.AppImage | head -n 1)
+          chmod +x "$APPIMAGE"
+          "$APPIMAGE" --appimage-extract >/dev/null
+
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          XVFB_PID=$!
+          trap 'kill ${APP_PID:-} $XVFB_PID 2>/dev/null || true' EXIT
+          sleep 1
+
+          export DISPLAY=:99
+          export HOME=/tmp/smoke-home
+          mkdir -p "$HOME"
+          ./squashfs-root/AppRun >/tmp/app.log 2>&1 &
+          APP_PID=$!
+
+          WIN=""
+          for _ in $(seq 1 20); do
+            sleep 1
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: NoExcuse Launcher exited prematurely!" >&2
+              cat /tmp/app.log >&2 || true
+              exit 1
+            fi
+            WIN=$(xwininfo -root -tree 2>/dev/null | grep -i 'NoExcuse Launcher' | head -n 1 || true)
+            if [ -n "$WIN" ]; then
+              break
+            fi
+          done
+
+          if [ -z "$WIN" ]; then
+            echo "ERROR: No X11 window appeared within 20 seconds!" >&2
+            xwininfo -root -tree || true
+            cat /tmp/app.log >&2 || true
+            exit 1
+          fi
+
+          echo "PASS: AppImage opened X11 window cleanly without host libxkbcommon:"
+          echo "  $WIN"
+          cat /tmp/app.log || true
+
+  build-and-release:
+    needs: [linux, linux-smoke-test]
     runs-on: windows-latest
     steps:
       - name: Checkout repository

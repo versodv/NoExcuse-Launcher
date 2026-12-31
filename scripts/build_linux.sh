@@ -3,7 +3,9 @@
 # It contains the launcher and Linux builds of the shader tools of the current FG and SR releases,
 # so users need no compiler. It runs on systems whose glibc is at least as new as this one's.
 #
-# Needs cargo, g++ with static libraries, curl and mksquashfs (squashfs-tools).
+# Needs cargo, g++ with static libraries, curl, patchelf, mksquashfs (squashfs-tools),
+# and the runtime X11/Wayland libraries bundled below (libxkbcommon0, libxkbcommon-x11-0,
+# libxcursor1, libwayland-cursor0).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -11,11 +13,39 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/launcher-rs/Cargo.toml")
 appdir=$root/build/linux/AppDir
 image=$root/dist/NoExcuseLauncher-v$version-x86_64.AppImage
 rm -rf "$root/build/linux"
-mkdir -p "$appdir/usr/bin" "$root/dist"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$root/dist"
 
-echo "[1/3] Building the launcher..."
+echo "[1/4] Building the launcher..."
 (cd "$root/launcher-rs" && cargo build --release --locked)
 install -m755 "${CARGO_TARGET_DIR:-$root/launcher-rs/target}/release/NoExcuseLauncher" "$appdir/usr/bin/noexcuse-launcher"
+patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/noexcuse-launcher"
+
+# Bundle non-excluded X11/Wayland libraries that iced/winit load via dlopen at runtime
+# (e.g. libxkbcommon-x11.so.0 is often absent on minimal Linux installations).
+# Using DT_RUNPATH instead of LD_LIBRARY_PATH keeps child processes (Steam, Proton, games) isolated.
+echo "[2/4] Bundling runtime libraries..."
+bundle_lib() {
+    local soname=$1 path
+    path=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p | awk -v lib="$soname" '$1 == lib && $2 ~ /x86-64/ { print $NF; exit }')
+    if [ -z "$path" ] || [ ! -r "$path" ]; then
+        echo "Required runtime library not found: $soname" >&2
+        exit 1
+    fi
+    cp -L "$path" "$appdir/usr/lib/$soname"
+    chmod 0644 "$appdir/usr/lib/$soname"
+    patchelf --set-rpath '$ORIGIN' "$appdir/usr/lib/$soname"
+}
+for lib in \
+    libxkbcommon.so.0 \
+    libxkbcommon-x11.so.0 \
+    libxcb-xkb.so.1 \
+    libXcursor.so.1 \
+    libXrender.so.1 \
+    libXfixes.so.3 \
+    libwayland-cursor.so.0
+do
+    bundle_lib "$lib"
+done
 
 # build_tools <repository> <source file>...: compiles tools of the latest release. The launcher
 # uses them for every mod release that expects the same shader pack version.
@@ -40,11 +70,11 @@ build_tools() {
     cp "$src/LICENSE" "$out/"
 }
 
-echo "[2/3] Building the shader tools..."
+echo "[3/4] Building the shader tools..."
 build_tools noexcuse-fg tools/{extract_4k_shaders,transpile_fp8_island,gen_rdna3_fasternet,pack_island,transpile_rdna2_swm,patch_rdna2_fast_swm,gen_rdna2_conv,gen_rdna2_fasternet,pack_rdna2}.cpp
 build_tools noexcuse-sr src/fsr412_transpiler.cpp
 
-echo "[3/3] Packing the AppImage..."
+echo "[4/4] Packing the AppImage..."
 ln -s usr/bin/noexcuse-launcher "$appdir/AppRun"
 cp "$root/assets/noexcuse.png" "$appdir/noexcuse-launcher.png"
 ln -s noexcuse-launcher.png "$appdir/.DirIcon"
