@@ -15,7 +15,11 @@ typedef unsigned D3D12_RESOURCE_FLAGS;
 enum D3D_FEATURE_LEVEL { D3D_FEATURE_LEVEL_12_0 };
 enum D3D_ROOT_SIGNATURE_VERSION { D3D_ROOT_SIGNATURE_VERSION_1 };
 enum D3D_SHADER_MODEL : int { D3D_SHADER_MODEL_6_6 = 0x66 };
-enum D3D12_FEATURE { D3D12_FEATURE_SHADER_MODEL = 7 };
+enum D3D12_FEATURE {
+    D3D12_FEATURE_SHADER_MODEL = 7,
+    D3D12_FEATURE_D3D12_OPTIONS1 = 8,
+    D3D12_FEATURE_D3D12_OPTIONS4 = 21,
+};
 enum D3D12_HEAP_TYPE { D3D12_HEAP_TYPE_DEFAULT = 1 };
 enum D3D12_RESOURCE_DIMENSION { D3D12_RESOURCE_DIMENSION_TEXTURE2D = 3 };
 enum D3D12_COMMAND_LIST_TYPE { D3D12_COMMAND_LIST_TYPE_DIRECT };
@@ -26,6 +30,14 @@ enum D3D12_PIPELINE_STATE_SUBOBJECT_TYPE {
 
 struct D3D12_FEATURE_DATA_SHADER_MODEL {
     D3D_SHADER_MODEL HighestShaderModel;
+};
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS1 {
+    BOOL WaveOps;
+    UINT WaveLaneCountMin;
+    UINT WaveLaneCountMax;
+};
+struct D3D12_FEATURE_DATA_D3D12_OPTIONS4 {
+    BOOL Native16BitShaderOpsSupported;
 };
 struct D3D12_HEAP_PROPERTIES {
     D3D12_HEAP_TYPE Type;
@@ -86,6 +98,25 @@ struct D3D12_COMPUTE_PIPELINE_STATE_DESC {
 struct ID3D12Device {
     void **table;
 
+    HRESULT CheckFeatureSupport(D3D12_FEATURE feature, void *data, UINT size) {
+        if (!data) return E_INVALIDARG;
+        if (feature == D3D12_FEATURE_SHADER_MODEL && size >= sizeof(D3D12_FEATURE_DATA_SHADER_MODEL)) {
+            static_cast<D3D12_FEATURE_DATA_SHADER_MODEL *>(data)->HighestShaderModel = D3D_SHADER_MODEL_6_6;
+            return S_OK;
+        }
+        if (feature == D3D12_FEATURE_D3D12_OPTIONS1 && size >= sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1)) {
+            auto *o1 = static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS1 *>(data);
+            o1->WaveOps = TRUE;
+            o1->WaveLaneCountMin = 32;
+            o1->WaveLaneCountMax = 64;
+            return S_OK;
+        }
+        if (feature == D3D12_FEATURE_D3D12_OPTIONS4 && size >= sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS4)) {
+            static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS4 *>(data)->Native16BitShaderOpsSupported = TRUE;
+            return S_OK;
+        }
+        return E_FAIL;
+    }
     HRESULT CreateCommittedResource(const D3D12_HEAP_PROPERTIES *, D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC *desc,
                                     D3D12_RESOURCE_STATES, const void *, REFIID, void **out) {
         *out = new ID3D12Resource{*desc};
@@ -104,11 +135,15 @@ typedef HRESULT (*StandInCreateShader)(ID3D12Device *, const D3D12_COMPUTE_PIPEL
 inline HRESULT standInCreateShader(ID3D12Device *, const D3D12_COMPUTE_PIPELINE_STATE_DESC *, REFIID, void **out) {
     return standInObject(out);
 }
+inline HRESULT standInCheckFeatureSupport(ID3D12Device *dev, D3D12_FEATURE feature, void *data, UINT size) {
+    return dev ? dev->CheckFeatureSupport(feature, data, size) : E_INVALIDARG;
+}
 
 inline HRESULT D3D12CreateDevice(IDXGIAdapter1 *, D3D_FEATURE_LEVEL, REFIID, void **out) {
     static void *table[64] = {};
     static ID3D12Device device{table};
     table[11] = reinterpret_cast<void *>(standInCreateShader);
+    table[13] = reinterpret_cast<void *>(standInCheckFeatureSupport);
     *out = &device;
     return S_OK;
 }
