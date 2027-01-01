@@ -599,7 +599,7 @@ async fn fetch_latest_release_web_fallback(
         "launcher" => {
             ri.setup_name = setup_asset_name(&tag);
             ri.setup_url = format!("{dl_base}/{}", ri.setup_name);
-            ri.zip_name = format!("noexcuse-launcher-{tag}-portable.zip");
+            ri.zip_name = format!("NoExcuseLauncher-{tag}-portable.zip");
             ri.zip_url = format!("{dl_base}/{}", ri.zip_name);
         }
         _ => {}
@@ -1122,6 +1122,8 @@ pub async fn download_launcher_setup(
 
 #[cfg(windows)]
 pub fn launch_silent_self_update(setup_path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -1131,22 +1133,48 @@ pub fn launch_silent_self_update(setup_path: &Path) -> Result<(), String> {
         .map(|e| e.eq_ignore_ascii_case("msi"))
         .unwrap_or(false);
 
+    if is_msi {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let msi_str = setup_path.to_string_lossy();
+        let relaunch_exe = dirs::data_local_dir()
+            .map(|d| {
+                d.join("Programs")
+                    .join("NoExcuse Launcher")
+                    .join("NoExcuseLauncher.exe")
+            })
+            .or_else(|| std::env::current_exe().ok());
+
+        // Wait ~2s for this process to exit cleanly (releasing NoExcuseLauncher.exe & tray icon),
+        // run the Windows Installer upgrade, then relaunch the updated NoExcuseLauncher.exe.
+        let cmd_body = if let Some(exe) = relaunch_exe {
+            let exe_str = exe.to_string_lossy();
+            format!(
+                "\"ping -n 3 127.0.0.1 >nul & msiexec.exe /i \"{msi_str}\" /qb && if exist \"{exe_str}\" start \"\" \"{exe_str}\"\""
+            )
+        } else {
+            format!("\"ping -n 3 127.0.0.1 >nul & msiexec.exe /i \"{msi_str}\" /qb\"")
+        };
+
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/D", "/C"])
+            .raw_arg(&cmd_body)
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Some(parent) = setup_path.parent() {
+            cmd.current_dir(parent);
+        }
+        return cmd
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch MSI self-update: {e}"));
+    }
+
     let op: Vec<u16> = "open\0".encode_utf16().collect();
-    let (file, params): (Vec<u16>, Vec<u16>) = if is_msi {
-        let f = "msiexec.exe\0".encode_utf16().collect();
-        let p = format!("/i \"{}\" /qb\0", setup_path.display())
-            .encode_utf16()
-            .collect();
-        (f, p)
-    } else {
-        let f = setup_path
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let p = "/S\0".encode_utf16().collect();
-        (f, p)
-    };
+    let file: Vec<u16> = setup_path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let params: Vec<u16> = "/S\0".encode_utf16().collect();
     let dir: Vec<u16> = setup_path
         .parent()
         .map(|p| p.to_string_lossy().to_string())

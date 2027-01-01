@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
   <Product
     Id="*"
     Name="NoExcuse Launcher"
@@ -19,6 +20,16 @@
     <MajorUpgrade
       AllowSameVersionUpgrades="yes"
       DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <util:CloseApplication
+      Id="CloseNoExcuseLauncher"
+      Target="NoExcuseLauncher.exe"
+      CloseMessage="yes"
+      TerminateProcess="1"
+      Timeout="3"
+      RebootPrompt="no" />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 

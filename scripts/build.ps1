@@ -40,7 +40,7 @@ if ($LegacyCpp) {
     if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
         $rustVer = $Matches[1]
         if ($rustVer -ne $launcherVer) {
-            Write-Warning "Version mismatch: launcher-rs/Cargo.toml ($rustVer) vs src/version.h ($launcherVer)"
+            throw "Version mismatch: launcher-rs/Cargo.toml ($rustVer) vs src/version.h ($launcherVer)"
         }
     }
 
@@ -87,7 +87,7 @@ $candle = Join-Path $resolvedWix "candle.exe"
 $light  = Join-Path $resolvedWix "light.exe"
 
 Write-Host "`n=== [3/4] Compiling WiX MSI object (v$msiVer) ==="
-& $candle -nologo -arch x64 `
+& $candle -nologo -arch x64 -ext WixUtilExtension `
     "-dProductVersion=$msiVer" `
     "-dExePath=$root\dist\NoExcuseLauncher.exe" `
     "-dIconPath=$root\dist\noexcuse.ico" `
@@ -97,7 +97,7 @@ if ($LASTEXITCODE -ne 0) { throw "WiX candle.exe failed ($LASTEXITCODE)" }
 
 Write-Host "=== [4/4] Linking Windows Installer package $setupMsiName ==="
 # Suppress ICE91 (per-user files in LocalAppDataFolder are intentional for non-admin installs)
-& $light -nologo -sice:ICE91 `
+& $light -nologo -ext WixUtilExtension -sice:ICE91 `
     -out "$root\dist\$setupMsiName" `
     "$root\build\NoExcuseLauncher.wixobj"
 if ($LASTEXITCODE -ne 0) { throw "WiX light.exe failed ($LASTEXITCODE)" }

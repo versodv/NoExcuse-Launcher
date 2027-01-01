@@ -31,7 +31,7 @@ Instead of manually copying DLLs, editing `.ini` files, or tracking GitHub updat
 
 ## Quick Start (3 Steps)
 
-1. **Download:** Grab the latest installer (`NoExcuseLauncher-Setup-*.exe`) or portable ZIP from **[Latest Release](https://github.com/versodv/noexcuse-launcher/releases/latest)**.
+1. **Download:** Grab the latest installer (`NoExcuseLauncher-Setup-*.msi`) or portable ZIP from **[Latest Release](https://github.com/versodv/noexcuse-launcher/releases/latest)**.
 2. **Install:** Run the setup (no administrator rights needed). It creates Desktop & Start Menu shortcuts and can be uninstalled anytime from Windows Apps & Features.
 3. **Pick a Game & Click Install:** Open the launcher, click any detected game, select **NoExcuse-FG**, **NoExcuse-SR**, or both, and click **Install / Update**.
 
@@ -108,7 +108,7 @@ More in [Troubleshooting](docs/TROUBLESHOOTING.md#6-linux--proton-experimental).
 
 ## Building from Source (Personal Use Only)
 
-Requires **Rust (`cargo`)** and **MinGW-w64** (`w64devkit` with `g++` and `windres` for the standalone Windows setup wrapper):
+Requires **Rust (`cargo`)** and **WiX Toolset v3.14** (for the Windows `.msi` installer):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
@@ -116,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 Outputs are placed in `dist\`:
 - `NoExcuseLauncher.exe` (standalone portable Rust app)
-- `NoExcuseLauncher-Setup-v<version>.exe` (single-file installer)
+- `NoExcuseLauncher-Setup-v<version>.msi` (per-user Windows Installer package)
 
 On Linux, use `scripts/install_linux.sh` or run `cargo build --release` in `launcher-rs/`.
 

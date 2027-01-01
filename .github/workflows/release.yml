@@ -30,6 +30,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Cargo.toml & src/version.h match Git tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_ver="${GITHUB_REF_NAME#v}"
+          cargo_ver=$(sed -n 's/^version = "\(.*\)"/\1/p' launcher-rs/Cargo.toml | head -n 1)
+          hdr_ver=$(sed -n 's/^#define[[:space:]]\+NE_LAUNCHER_VER_STR[[:space:]]\+"\(.*\)"/\1/p' src/version.h | head -n 1)
+          echo "Tag: v$tag_ver | Cargo.toml: $cargo_ver | src/version.h: $hdr_ver"
+          if [ "$cargo_ver" != "$tag_ver" ] || [ "$hdr_ver" != "$tag_ver" ]; then
+            echo "ERROR: Release tag v$tag_ver does not match Cargo.toml ($cargo_ver) / src/version.h ($hdr_ver)." >&2
+            exit 1
+          fi
+
       - name: Cache Rust toolchain & Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -125,6 +139,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Cargo.toml & src/version.h match Git tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $tagVer = $env:GITHUB_REF_NAME -replace '^v', ''
+          $cargoToml = Get-Content "launcher-rs\Cargo.toml" -Raw
+          $cargoVer = if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
+          $verHeader = Get-Content "src\version.h" -Raw
+          $hdrVer = if ($verHeader -match '#define\s+NE_LAUNCHER_VER_STR\s+"([^"]+)"') { $Matches[1] } else { "" }
+          Write-Host "Tag: v$tagVer | Cargo.toml: $cargoVer | src/version.h: $hdrVer"
+          if ($cargoVer -ne $tagVer -or $hdrVer -ne $tagVer) {
+            throw "Release tag v$tagVer does not match Cargo.toml ($cargoVer) / src/version.h ($hdrVer)."
+          }
+
       - name: Cache Rust toolchain & Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -196,12 +224,23 @@ jobs:
           $appImage = Get-ChildItem "dist\NoExcuseLauncher-*.AppImage" | Select-Object -First 1
           if (!$appImage) { throw "NoExcuseLauncher-*.AppImage not found in dist/" }
 
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $expectedSetup = "NoExcuseLauncher-Setup-$tag.msi"
+            $expectedAppImage = "NoExcuseLauncher-$tag-x86_64.AppImage"
+            if ($setupFile.Name -ne $expectedSetup) {
+              throw "MSI filename mismatch: expected $expectedSetup, found $($setupFile.Name)"
+            }
+            if ($appImage.Name -ne $expectedAppImage) {
+              throw "AppImage filename mismatch: expected $expectedAppImage, found $($appImage.Name)"
+            }
+          }
+
           $stage = "dist\portable_pkg"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item "dist\NoExcuseLauncher.exe","dist\noexcuse.ico","dist\install_launcher.ps1","dist\Install_NoExcuse_Launcher.bat","README.md" "$stage\" -Force
 
-          $zipName = "noexcuse-launcher-$tag-portable.zip"
+          $zipName = "NoExcuseLauncher-$tag-portable.zip"
           $zipPath = "dist\$zipName"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
@@ -226,11 +265,17 @@ jobs:
           > **License (Source-Available — All Rights Reserved):** Personal builds from source are allowed. Redistributing source code, modified versions, or compiled binaries is prohibited.
 
           ## Downloads
-          - **Recommended Installer:** ``$($setupFile.Name)`` *(standard Windows Installer ``.msi``, per-user / no admin required, Desktop & Start Menu shortcuts, Apps & Features uninstaller)*
+          - **Recommended Installer:** ``$($setupFile.Name)`` *(standard Windows Installer ``.msi``, per-user / no admin required, automatically closes any running/tray instance before upgrading, Desktop & Start Menu shortcuts, Apps & Features uninstaller)*
           - **Portable Archive:** ``$zipName`` *(standalone ``NoExcuseLauncher.exe`` + script installer)*
-          - **Linux:** ``$($appImage.Name)`` *(single file for all distributions, make it executable and start it)*
+          - **Linux:** ``$($appImage.Name)`` *(single self-contained AppImage for all distributions — make it executable and run it)*
+
+          > **Upgrading from ``v2.2.0`` or earlier?** Because ``v2.2.1+`` switched from ``Setup.exe`` to ``.msi``, run ``$($setupFile.Name)`` once manually to upgrade; built-in self-updates work automatically from ``v2.2.1+`` onward.
 
           ## Highlights
+          - **Native Linux Support & Self-Contained AppImage (``v2.3.0``):**
+            - Added full native Linux support (Steam native/Flatpak/Snap, Heroic, Lutris, Wine/Proton prefixes, native Linux shader builders bundled inside the AppImage, per-game Proton launch options with one-click Copy, and AppImage self-updates)
+            - Bundled non-excluded X11/Wayland runtime libraries (``libxkbcommon``, ``libxkbcommon-x11``, ``libXcursor``, ``libwayland-cursor``) via isolated ``DT_RUNPATH`` and added automatic ``tiny-skia`` CPU fallback when no GPU device node is present (verified under minimal ``ubuntu:22.04`` + ``Xvfb`` CI smoke test)
+            - Updated Windows Installer (``.msi``) to automatically close any running or tray-minimized ``NoExcuseLauncher.exe`` before upgrading (eliminating ``Error writing to file`` prompts), improved built-in ``.msi`` self-update to wait for clean exit and automatically relaunch the updated launcher, and unified all release asset filenames with strict CI tag/version validation
           - **Standard Windows Installer (``.msi``) & GitHub Artifact Attestations (``v2.2.1``):**
             - Replaced the legacy custom MinGW C++ self-extracting setup stub with a clean, standard **WiX Windows Installer (``.msi``)** package (per-user, zero embedded custom-action DLLs, 71% smaller) to eliminate generic dropper antivirus false positives
             - Updated the built-in self-updater to prefer ``.msi`` installers and upgrade cleanly via ``msiexec.exe /i ... /qb``
@@ -281,7 +326,7 @@ jobs:
         with:
           subject-path: |
             dist/NoExcuseLauncher-Setup-*.msi
-            dist/noexcuse-launcher-*-portable.zip
+            dist/NoExcuseLauncher-*-portable.zip
             dist/NoExcuseLauncher-*.AppImage
             dist/NoExcuseLauncher.exe
 
