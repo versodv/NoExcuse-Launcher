@@ -70,6 +70,7 @@ jobs:
           path: dist
 
       - name: Verify AppImage opens a window under Xvfb
+        shell: bash
         run: |
           set -euo pipefail
           APPIMAGE=$(ls dist/NoExcuseLauncher-*.AppImage | head -n 1)
