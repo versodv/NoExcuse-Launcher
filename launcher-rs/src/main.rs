@@ -103,6 +103,21 @@ fn window_settings(saved: &AppSettings) -> window::Settings {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn has_linux_gpu_device() -> bool {
+    std::fs::read_dir("/dev/dri")
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("renderD") || s.starts_with("card")
+        })
+        || std::path::Path::new("/dev/nvidia0").exists()
+}
+
 pub fn main() -> iced::Result {
     // Prefer hardware GPU over LowPower/WARP software fallback. On desktop Windows
     // systems with virtual display adapters (e.g., Sunshine/Apollo/SudoMaker),
@@ -110,6 +125,15 @@ pub fn main() -> iced::Result {
     // (d3d10warp.dll), causing severe UI/animation stutter at 1440p/4K.
     if std::env::var_os("WGPU_POWER_PREFERENCE").is_none() {
         std::env::set_var("WGPU_POWER_PREFERENCE", "high");
+    }
+
+    // wgpu-core 0.19 panics inside `instance_create_surface` (`hal_surface.unwrap()`) on
+    // Linux systems without a Vulkan or EGL/GLES GPU backend (e.g. Xvfb, headless containers,
+    // or sandboxed CI runners), preventing iced from reaching its built-in `tiny-skia` CPU
+    // fallback. When no GPU device node is present, select `tiny-skia` directly.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("ICED_BACKEND").is_none() && !has_linux_gpu_device() {
+        std::env::set_var("ICED_BACKEND", "tiny-skia");
     }
 
     if !ensure_single_instance() {

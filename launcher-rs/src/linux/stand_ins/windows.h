@@ -31,22 +31,52 @@
 typedef int BOOL;
 typedef uint16_t USHORT;
 typedef uint32_t UINT, DWORD, ULONG, *PULONG;
+typedef uint64_t UINT64;
 typedef int32_t LONG, HRESULT;
 typedef size_t SIZE_T;
 typedef unsigned char *PUCHAR;
-typedef void *PVOID, *LPVOID;
+typedef void *PVOID, *LPVOID, *HWND;
 typedef const char *LPCSTR;
 typedef wchar_t WCHAR;
 typedef void (*FARPROC)();
 
-struct GUID {};
+struct LUID {
+    DWORD LowPart;
+    LONG HighPart;
+};
+union LARGE_INTEGER {
+    int64_t QuadPart;
+};
+
+struct GUID {
+    uintptr_t id = 0;
+    bool operator==(const GUID &other) const { return id == other.id; }
+};
 typedef const GUID &REFIID;
+typedef const GUID &REFGUID;
+template <class T> inline GUID standInUuid() {
+    static const char tag = 0;
+    return GUID{reinterpret_cast<uintptr_t>(&tag)};
+}
+#define __uuidof(T) standInUuid<T>()
 #define IID_PPV_ARGS(p) GUID{}, reinterpret_cast<void **>(p)
 #define SUCCEEDED(hr) ((hr) >= 0)
 #define FAILED(hr) ((hr) < 0)
 #define S_OK 0
+#define E_NOINTERFACE static_cast<HRESULT>(0x80004002)
+#define E_POINTER static_cast<HRESULT>(0x80004003)
 #define E_FAIL static_cast<HRESULT>(0x80004005)
 #define E_INVALIDARG static_cast<HRESULT>(0x80070057)
+
+struct IUnknown {
+    virtual ~IUnknown() = default;
+    virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **ppv) {
+        if (ppv) *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    virtual ULONG STDMETHODCALLTYPE AddRef() { return 1; }
+    virtual ULONG STDMETHODCALLTYPE Release() { return 1; }
+};
 
 inline int _stricmp(const char *a, const char *b) { return strcasecmp(a, b); }
 inline DWORD GetLastError() { return errno; }
